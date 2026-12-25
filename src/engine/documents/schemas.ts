@@ -70,6 +70,12 @@ const verificationShape = z.object({
       notes: z.string(),
     }),
   ),
+  risks: z
+    .array(z.object({ file: text, line: z.number().int().min(1), reason: text }))
+    .max(5)
+    .default([])
+    .describe('最值得人工查看的几处代码，行号以当前文件为准'),
+  notVerified: z.array(text).default([]).describe('验收标准之外，你没有验证但用户应该知道的内容'),
 });
 export type Verification = z.infer<typeof verificationShape>;
 

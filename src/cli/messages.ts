@@ -8,7 +8,8 @@ const zh = {
   ${name} init                  初始化配置
   ${name} run "需求描述"         开始任务
   ${name} status                查看任务列表和进度
-  ${name} resume <任务ID>        继续中断的任务`,
+  ${name} resume <任务ID>        继续中断的任务
+  ${name} report <任务ID>        查看验收报告`,
   configCreated: (path: string) => `已创建配置：${path}`,
   notSandbox: '注意：本工具直接在你的电脑上运行，不是真正的沙箱。请只在你信任的仓库中使用。',
   demoNotice: '正在使用模拟模型：只写示例文件，不实现需求，不联网也不产生费用。要用真实模型，请修改配置里的 roles。',
@@ -64,7 +65,21 @@ const zh = {
   paused: (id: string) => `进度已保存。继续：${name} resume ${id}`,
   needsTerminal: '需要你回答问题，但当前不是交互式终端。',
   completed: (branch: string, commits: number) => `流程已走完。分支 ${branch}，共 ${commits} 个提交，没有合并也没有推送。`,
-  notVerified: '注意：测试员的结论还没有经过程序核对，不能当作验收依据。验收报告将在里程碑 4 提供。',
+  rework: (round: number, max: number, criteria: string) => `第 ${round}/${max} 次返工：${criteria}`,
+  recheck: '程序正在最终提交上重新执行测试员引用的命令',
+  reviewed: (passed: number, failed: number, unverified: number) => `核对结果：通过 ${passed}，失败 ${failed}，未验证 ${unverified}`,
+  verdicts: { merge: '结论：建议合并', review: '结论：需要人工检查', reject: '结论：不建议合并' },
+  verdictReasons: {
+    failed: '有验收标准没有通过',
+    incomplete: '任务没有完成',
+    weakened: '已有测试疑似被删除、跳过或削弱',
+    unverified: '有验收标准没有得到验证',
+    tampered: '测试员改动过已有文件（已还原）',
+    'unknown-commits': '任务分支上有来源不明的提交',
+    'no-changes': '没有产生任何改动',
+    'all-passed': '全部验收标准都由程序重新验证通过',
+  },
+  reportSaved: (path: string, id: string) => `验收报告：${path}\n查看：${name} report ${id}`,
   rejected: '任务已放弃。',
   failed: (reason: string) => `任务失败：${reason}`,
   unexpected: '意外错误',
@@ -78,6 +93,7 @@ const zh = {
     GIT_FAILED: 'Git 操作失败',
     WORKTREE_MISSING: '任务的工作目录不见了，无法继续',
     APPROVAL_NOT_FOUND: '这个确认请求已经失效',
+    REPORT_NOT_READY: '这个任务还没有报告，任务结束后才会生成',
     EMPTY_REQUEST: '需求描述不能为空',
     TASK_NOT_FOUND: '找不到这个任务',
     TASK_LOCKED: '另一个终端正在处理这个任务',
@@ -96,7 +112,8 @@ const en: Messages = {
   ${name} init                  create the configuration
   ${name} run "request"         start a task
   ${name} status                list tasks and progress
-  ${name} resume <task-id>      continue an interrupted task`,
+  ${name} resume <task-id>      continue an interrupted task
+  ${name} report <task-id>      show the acceptance report`,
   configCreated: path => `Created ${path}`,
   notSandbox: 'Note: this tool runs directly on your machine and is not a real sandbox. Use it only in repositories you trust.',
   demoNotice: 'Using the scripted demo model: it only writes sample files and costs nothing. Edit "roles" in the configuration to use real models.',
@@ -152,7 +169,21 @@ const en: Messages = {
   paused: id => `Progress saved. Continue with: ${name} resume ${id}`,
   needsTerminal: 'Your input is needed, but this is not an interactive terminal.',
   completed: (branch, commits) => `The flow has finished. Branch ${branch}, ${commits} commits, not merged and not pushed.`,
-  notVerified: 'The tester\'s conclusions are not yet checked by the program. Do not treat them as acceptance. Reports arrive in milestone 4.',
+  rework: (round, max, criteria) => `Rework ${round}/${max}: ${criteria}`,
+  recheck: 'The program is re-running the tester\'s commands on the final commit',
+  reviewed: (passed, failed, unverified) => `Checked: ${passed} passed, ${failed} failed, ${unverified} not verified`,
+  verdicts: { merge: 'Conclusion: recommend merging', review: 'Conclusion: needs human review', reject: 'Conclusion: do not merge' },
+  verdictReasons: {
+    failed: 'some acceptance criteria failed',
+    incomplete: 'the task was not completed',
+    weakened: 'existing tests appear deleted, skipped or weakened',
+    unverified: 'some acceptance criteria were not verified',
+    tampered: 'the tester modified existing files (restored)',
+    'unknown-commits': 'the task branch has commits of unknown origin',
+    'no-changes': 'no changes were made',
+    'all-passed': 'every criterion passed when re-run by the program',
+  },
+  reportSaved: (path, id) => `Acceptance report: ${path}\nShow it: ${name} report ${id}`,
   rejected: 'Task abandoned.',
   failed: reason => `Task failed: ${reason}`,
   unexpected: 'Unexpected error',
@@ -166,6 +197,7 @@ const en: Messages = {
     GIT_FAILED: 'Git operation failed',
     WORKTREE_MISSING: 'The task working directory is gone',
     APPROVAL_NOT_FOUND: 'This approval request has expired',
+    REPORT_NOT_READY: 'No report yet; it is created when the task ends',
     EMPTY_REQUEST: 'The request must not be empty',
     TASK_NOT_FOUND: 'Task not found',
     TASK_LOCKED: 'Another terminal is working on this task',

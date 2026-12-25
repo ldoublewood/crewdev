@@ -58,8 +58,8 @@ export class LocalEnvironment implements ExecutionEnvironment {
     return new LocalEnvironment(options.root, isolation, offline, online);
   }
 
-  filesystem(access: 'read' | 'write'): WorkspaceFilesystem {
-    return new GuardedFilesystem({ basePath: this.root, readOnly: access === 'read' });
+  filesystem(access: 'read' | 'write', allowPath?: (path: string) => boolean): WorkspaceFilesystem {
+    return new GuardedFilesystem({ basePath: this.root, readOnly: access === 'read' }, allowPath);
   }
 
   async run(command: string, options: RunOptions): Promise<RunResult> {

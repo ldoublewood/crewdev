@@ -24,7 +24,8 @@ export interface RunResult {
 export interface ExecutionEnvironment {
   readonly isolation: Isolation;
   readonly root: string;
-  filesystem(access: 'read' | 'write'): WorkspaceFilesystem;
+  /** allowPath 进一步限制可以写哪些文件，参数是相对任务目录的路径。 */
+  filesystem(access: 'read' | 'write', allowPath?: (path: string) => boolean): WorkspaceFilesystem;
   run(command: string, options: RunOptions): Promise<RunResult>;
   /** 结束所有还在运行的命令。 */
   close(): Promise<void>;

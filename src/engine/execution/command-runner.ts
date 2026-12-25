@@ -2,7 +2,7 @@ import type { Role } from '../config/config.js';
 import type { ApprovalAnswer, ApprovalRequest } from '../approvals.js';
 import type { EngineEventBody } from '../events.js';
 import type { CommandRecord, TaskStore } from '../store/task-store.js';
-import { classifyCommand } from './command-policy.js';
+import { classifyCommand, evidenceProblem } from './command-policy.js';
 import type { ExecutionEnvironment } from './environment.js';
 
 const MODEL_OUTPUT_CHARS = 12_000;
@@ -25,12 +25,23 @@ export interface CommandRunnerOptions {
 /** 命令的唯一入口：分级、征求同意、执行、记日志。任何角色都不能绕过它。 */
 export class CommandRunner {
   private queue: Promise<unknown> = Promise.resolve();
+  /** 当前验证轮次，写进测试员的执行记录。 */
+  round = 0;
 
   constructor(private readonly options: CommandRunnerOptions) {}
 
   /** 返回给模型看的文字。命令逐条执行，避免同一轮里的多个命令互相影响。 */
-  run(role: Role, command: string, timeoutSeconds?: number): Promise<string> {
-    const next = this.queue.then(() => this.execute(role, command, timeoutSeconds));
+  async run(role: Role, command: string, timeoutSeconds?: number): Promise<string> {
+    return (await this.enqueue(() => this.execute(role, command, { timeoutSeconds }))).message;
+  }
+
+  /** 由程序重新执行测试员执行过的命令。权限规则不变，需要确认的仍会询问用户。 */
+  async recheck(original: CommandRecord): Promise<CommandRecord> {
+    return (await this.enqueue(() => this.execute('tester', original.command, { recheckOf: original.id }))).record;
+  }
+
+  private enqueue<T>(work: () => Promise<T>): Promise<T> {
+    const next = this.queue.then(work);
     this.queue = next.catch(() => undefined);
     return next;
   }
@@ -41,23 +52,32 @@ export class CommandRunner {
     return answer.allowed ? undefined : answer.message;
   }
 
-  private async execute(role: Role, command: string, timeoutSeconds?: number): Promise<string> {
+  private async execute(role: Role, command: string, options: { timeoutSeconds?: number; recheckOf?: string }): Promise<{ record: CommandRecord; message: string }> {
+    const { timeoutSeconds, recheckOf } = options;
     const { env, store, signal, emit, redact } = this.options;
     signal.throwIfAborted();
     const verdict = classifyCommand(command, { root: env.root, isolated: env.isolation !== 'none', allowPrefixes: this.options.allowPrefixes });
-    const base = { role, command: redact(command), reasons: verdict.reasons, startedAt: new Date().toISOString(), commit: await this.options.currentCommit() };
+    const base = {
+      role,
+      command: redact(command),
+      reasons: verdict.reasons,
+      startedAt: new Date().toISOString(),
+      commit: await this.options.currentCommit(),
+      ...(role === 'tester' ? { round: this.round } : {}),
+      ...(recheckOf ? { recheckOf } : {}),
+    };
 
     if (verdict.decision === 'deny') {
       const record = store.appendCommand({ ...base, outcome: 'denied' });
       emit({ type: 'command_blocked', role, commandId: record.id, command: record.command, reasons: verdict.reasons });
-      return `命令被禁止，没有执行：${verdict.reasons.join('；')}。请换一种做法。`;
+      return { record, message: `命令被禁止，没有执行：${verdict.reasons.join('；')}。请换一种做法。` };
     }
     if (verdict.decision === 'confirm') {
       const answer = await this.approve(role, 'command', command, verdict.reasons, verdict.network);
       if (!answer.allowed) {
         const record = store.appendCommand({ ...base, outcome: 'rejected' });
         emit({ type: 'command_blocked', role, commandId: record.id, command: record.command, reasons: ['用户没有同意'] });
-        return answer.message;
+        return { record, message: answer.message };
       }
     }
 
@@ -77,14 +97,17 @@ export class CommandRunner {
       stderr: shorten(stderr, LOG_OUTPUT_CHARS),
     });
     emit({ type: 'command_finished', role, commandId: record.id, command: record.command, exitCode: result.exitCode, durationMs: result.durationMs });
-    return [
+    const weak = role === 'tester' && result.exitCode === 0 ? evidenceProblem(command) : undefined;
+    const message = [
       `执行日志编号：${record.id}`,
       `退出码：${result.exitCode}${result.timedOut ? '（超时，已被终止）' : ''}`,
       stdout && `标准输出：\n${shorten(stdout, MODEL_OUTPUT_CHARS)}`,
       stderr && `标准错误：\n${shorten(stderr, MODEL_OUTPUT_CHARS)}`,
+      weak && `注意：这条命令不能作为“通过”的证据：${weak}。`,
     ]
       .filter(Boolean)
       .join('\n');
+    return { record, message };
   }
 
   private async approve(role: Role, kind: ApprovalRequest['kind'], command: string, reasons: string[], network: boolean): Promise<{ allowed: true } | { allowed: false; message: string }> {

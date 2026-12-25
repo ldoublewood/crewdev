@@ -16,13 +16,15 @@ import {
 import type { DocumentName, EngineEventBody } from '../events.js';
 import { userResponseSchema, type GatePhase, type UserPrompt, type UserResponse } from '../prompts.js';
 import { runRole, type Deliverable, type RunRoleOptions } from '../roles/run-role.js';
-import type { CompletedTask, GateState, TaskStore } from '../store/task-store.js';
+import type { CheckedCriterion, CompletedTask, GateState, TaskStore, VerificationRound } from '../store/task-store.js';
 import { costOf, type ModelUsage } from '../budget/pricing.js';
 import type { CommandRunner } from '../execution/command-runner.js';
 import type { ExecutionEnvironment } from '../execution/environment.js';
 import { describeFiles } from '../git/repository.js';
 import type { Worktree } from '../git/worktree.js';
-import { createCommandTool, createDeleteTool, createRoleWorkspace } from '../roles/role-tools.js';
+import { createCommandTool, createDeleteTool, createRoleWorkspace, createTesterWorkspace } from '../roles/role-tools.js';
+import { checkClaims } from '../verification/check-claims.js';
+import { isTestFile } from '../verification/test-files.js';
 
 export const WORKFLOW_ID = 'crew';
 
@@ -44,6 +46,10 @@ export interface Workbench {
 
 /** 交给测试员的代码差异上限，超出部分让它自己读文件。 */
 const MAX_DIFF_CHARS = 60_000;
+/** 交给工程师的每段失败输出的上限。 */
+const MAX_FAILURE_OUTPUT = 4000;
+/** 最多返工次数。 */
+const MAX_REWORK = 3;
 
 /** 步骤之间不传内容，交接文档一律从任务目录读取。 */
 const nothing = z.object({});
@@ -155,6 +161,20 @@ export function createCrewWorkflow(ctx: WorkflowContext) {
     return { promptId, kind: 'confirm-design', document: value, requirements: confirmed };
   });
 
+  const engineerDeliverable = (worktree: Worktree) => ({
+    document: {
+      tool: 'submit_task',
+      description: '当前工作完成后提交说明',
+      schema: taskResultSchema,
+      check: async (result: TaskResult) =>
+        result.noChangesNeeded || (await worktree.isDirty()) ? undefined : '没有任何文件改动。如果确实不需要改动，请设置 noChangesNeeded 并说明原因。',
+    },
+  });
+  const engineerAccess = (env: ExecutionEnvironment, runner: CommandRunner) => ({
+    workspace: createRoleWorkspace(env, 'write'),
+    tools: { run_command: createCommandTool('engineer', runner), delete_file: createDeleteTool('engineer', runner, env) },
+  });
+
   const implement = createStep({
     id: 'implement',
     inputSchema: nothing,
@@ -188,19 +208,8 @@ export function createCrewWorkflow(ctx: WorkflowContext) {
             currentTask: task,
             completedTasks: completed.map(({ taskId, summary }) => ({ taskId, summary })),
           },
-          {
-            document: {
-              tool: 'submit_task',
-              description: '当前任务完成后提交说明',
-              schema: taskResultSchema,
-              check: async (result: TaskResult) =>
-                result.noChangesNeeded || (await worktree.isDirty()) ? undefined : '没有任何文件改动。如果确实不需要改动，请设置 noChangesNeeded 并说明原因。',
-            },
-          },
-          {
-            workspace: createRoleWorkspace(env, 'write'),
-            tools: { run_command: createCommandTool('engineer', runner), delete_file: createDeleteTool('engineer', runner, env) },
-          },
+          engineerDeliverable(worktree),
+          engineerAccess(env, runner),
         );
         const commit = (await worktree.isDirty()) ? await worktree.commitTask(task.id, task.title, value.summary) : undefined;
         record({ taskId: task.id, summary: value.summary, commit });
@@ -210,31 +219,124 @@ export function createCrewWorkflow(ctx: WorkflowContext) {
     }),
   });
 
-  const verify = createStep({
-    id: 'verify',
+  /**
+   * 验证与返工。每个阶段的结果都写入 rounds.json，被打断后重跑这一步会跳过已完成的阶段。
+   */
+  const review = createStep({
+    id: 'review',
     inputSchema: nothing,
     outputSchema: nothing,
     execute: () => interruptible(async () => {
       const confirmed = readRequirements();
+      const plan = readDesign();
       const { worktree, env, runner } = await ctx.workbench();
-      await setAside(worktree, 'tester');
-      const diff = await worktree.diff();
-      // 故意不传工程师的说明和提交信息，避免测试员受其自我评价影响。
-      const { value } = await run(
-        'tester',
-        {
-          requirements: confirmed,
-          design: readDesign(),
-          diff: diff.length > MAX_DIFF_CHARS ? `${diff.slice(0, MAX_DIFF_CHARS)}\n……差异过长，其余部分请直接阅读文件` : diff,
-        },
-        { document: { tool: 'submit_verification', description: '提交验证结果', schema: verificationSchemaFor(confirmed) } },
-        { ...readOnly(env), tools: { run_command: createCommandTool('tester', runner) } },
-      );
-      await setAside(worktree, 'tester');
-      save('verification', value);
-      return {};
+      const rounds = store.readRounds();
+
+      for (let round = 0; ; round++) {
+        runner.round = round;
+        const update = (patch: Partial<VerificationRound>): VerificationRound => {
+          const next = { ...(rounds[round] ?? { round }), ...patch };
+          rounds[round] = next;
+          store.writeRounds(rounds);
+          return next;
+        };
+        let state = update({});
+
+        if (round > 0 && !state.fix) {
+          const failures = (rounds[round - 1]!.checked ?? []).filter(c => c.status === 'failed');
+          ctx.emit({ type: 'rework_started', round, maxRounds: MAX_REWORK, criteria: failures.map(f => f.criterionId) });
+          state = update({ fix: await rework(round, failures, confirmed, plan) });
+        }
+
+        if (!state.claims) {
+          await setAside(worktree, 'interrupted');
+          const existing = new Set(await worktree.files());
+          const diff = await worktree.diff();
+          // 故意不传工程师的说明、提交信息和之前几轮的结论，避免测试员受影响。
+          const { value } = await run(
+            'tester',
+            {
+              requirements: confirmed,
+              design: plan,
+              diff: diff.length > MAX_DIFF_CHARS ? `${diff.slice(0, MAX_DIFF_CHARS)}\n……差异过长，其余部分请直接阅读文件` : diff,
+            },
+            { document: { tool: 'submit_verification', description: '提交验证结果', schema: verificationSchemaFor(confirmed) } },
+            {
+              workspace: createTesterWorkspace(env, path => isTestFile(path) && !existing.has(path)),
+              tools: { run_command: createCommandTool('tester', runner) },
+            },
+          );
+          state = update({ claims: value });
+        }
+
+        if (!state.checked) {
+          const { kept, tampered, ref } = await worktree.keepOnlyNewFiles(isTestFile);
+          if (ref) ctx.emit({ type: 'changes_set_aside', reason: 'tester', ref });
+          const step = `verify-${round}`;
+          const testCommit =
+            (await worktree.findTaskCommit(step)) ?? (kept.length > 0 ? await worktree.commitTask(step, `测试员新增测试（第 ${round + 1} 次验证）`, kept.join('\n')) : undefined);
+          state = update({ testCommit, tampered: [...new Set([...(state.tampered ?? []), ...tampered])] });
+
+          ctx.emit({ type: 'recheck_started', round });
+          const checked = await checkClaims({
+            requirements: confirmed,
+            claims: state.claims!,
+            commands: store.readCommands(),
+            round,
+            recheck: async original => {
+              const record = await runner.recheck(original);
+              const modifiedFiles = await worktree.trackedChanges();
+              if (modifiedFiles.length > 0) await worktree.discardChanges();
+              return { record, modifiedFiles };
+            },
+          });
+          await worktree.discardChanges();
+          state = update({ checked });
+          const count = (status: CheckedCriterion['status']) => checked.filter(c => c.status === status).length;
+          ctx.emit({ type: 'review_finished', round, passed: count('passed'), failed: count('failed'), unverified: count('unverified') });
+        }
+
+        const done = !state.checked!.some(c => c.status === 'failed') || round >= MAX_REWORK;
+        if (done) {
+          save('verification', state);
+          return {};
+        }
+      }
     }),
   });
+
+  /** 把测试员发现的问题交给工程师修复，返回修复提交。 */
+  const rework = async (round: number, failures: CheckedCriterion[], confirmed: Requirements, plan: Design) => {
+    const { worktree, env, runner } = await ctx.workbench();
+    const step = `fix-${round}`;
+    const title = `返工 ${round}：修复 ${failures.map(f => f.criterionId).join('、')}`;
+    const existing = await worktree.findTaskCommit(step);
+    if (existing) return { commit: existing, summary: title };
+    await setAside(worktree, 'interrupted');
+    const commands = store.readCommands();
+    const { value } = await run(
+      'engineer',
+      {
+        requirements: confirmed,
+        design: plan,
+        failures: failures.map(({ criterionId, reason, notes, evidence }) => ({
+          criterionId,
+          reason,
+          notes,
+          commands: commands.filter(c => evidence.includes(c.id)).map(c => ({
+            command: c.command,
+            exitCode: c.exitCode,
+            stdout: c.stdout?.slice(-MAX_FAILURE_OUTPUT),
+            stderr: c.stderr?.slice(-MAX_FAILURE_OUTPUT),
+          })),
+        })),
+      },
+      engineerDeliverable(worktree),
+      engineerAccess(env, runner),
+    );
+    const commit = (await worktree.isDirty()) ? await worktree.commitTask(step, title, value.summary) : undefined;
+    return { ...(commit ? { commit } : {}), summary: value.summary };
+  };
 
   return createWorkflow({
     id: WORKFLOW_ID,
@@ -246,7 +348,7 @@ export function createCrewWorkflow(ctx: WorkflowContext) {
     .then(requirements)
     .then(design)
     .then(implement)
-    .then(verify)
+    .then(review)
     .commit();
 }
 

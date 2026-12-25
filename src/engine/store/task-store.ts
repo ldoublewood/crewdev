@@ -3,7 +3,7 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renam
 import { basename, join } from 'node:path';
 import { z } from 'zod';
 import type { Role } from '../config/config.js';
-import type { Design, Requirements } from '../documents/schemas.js';
+import type { Design, Requirements, Verification } from '../documents/schemas.js';
 import { CrewError } from '../errors.js';
 import type { DocumentName, EngineEvent } from '../events.js';
 import type { GatePhase, UserPrompt } from '../prompts.js';
@@ -46,6 +46,32 @@ export interface CompletedTask {
   commit?: string;
 }
 
+export interface CheckedCriterion {
+  criterionId: string;
+  status: 'passed' | 'failed' | 'unverified';
+  /** 程序给出这个状态的理由。 */
+  reason: string;
+  /** 支持这个状态的执行日志编号。 */
+  evidence: string[];
+  /** 测试员的说明，未经核实。 */
+  notes: string;
+}
+
+/** 一轮验证。第 0 轮是首次验证，之后每轮先返工再验证。 */
+export interface VerificationRound {
+  round: number;
+  /** 返工的提交和说明。第 0 轮没有。 */
+  fix?: { commit?: string; summary: string };
+  /** 测试员提交的原始结论。 */
+  claims?: Verification;
+  /** 测试员新增测试的提交。 */
+  testCommit?: string;
+  /** 测试员改动过的已有文件，已被还原。 */
+  tampered?: string[];
+  /** 程序核对后的结果，有它才算这一轮结束。 */
+  checked?: CheckedCriterion[];
+}
+
 /** 一条执行日志，由程序写入，模型无法修改。 */
 export interface CommandRecord {
   id: string;
@@ -56,6 +82,10 @@ export interface CommandRecord {
   reasons: string[];
   startedAt: string;
   commit: string;
+  /** 测试员命令所属的验证轮次。 */
+  round?: number;
+  /** 由程序发起的复核，而不是模型要求执行的。 */
+  recheckOf?: string;
   exitCode?: number;
   timedOut?: boolean;
   durationMs?: number;
@@ -165,6 +195,32 @@ export class TaskStore {
 
   writeCompletedTasks(tasks: CompletedTask[]): void {
     this.writeJson('completed-tasks.json', tasks);
+  }
+
+  readRounds(): VerificationRound[] {
+    return this.readOptional<VerificationRound[]>('rounds.json') ?? [];
+  }
+
+  writeRounds(rounds: VerificationRound[]): void {
+    this.writeJson('rounds.json', rounds);
+  }
+
+  hasDocument(name: DocumentName): boolean {
+    return existsSync(join(this.dir, 'documents', `${name}.json`));
+  }
+
+  /** 写入报告，返回文件路径。 */
+  writeReport(json: unknown, markdown: string): string {
+    this.writeJson('report.json', json);
+    const path = join(this.dir, 'report.md');
+    writeFileSync(`${path}.tmp`, markdown);
+    renameSync(`${path}.tmp`, path);
+    return path;
+  }
+
+  readReport(): string | undefined {
+    const path = join(this.dir, 'report.md');
+    return existsSync(path) ? readFileSync(path, 'utf8') : undefined;
   }
 
   appendCommand(record: Omit<CommandRecord, 'id'>): CommandRecord {

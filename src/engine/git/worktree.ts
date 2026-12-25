@@ -10,6 +10,13 @@ const NEVER_COMMIT = ['node_modules', '__pycache__', '.venv', '.pytest_cache'];
 const EXCLUDES = NEVER_COMMIT.map(name => `:(exclude,glob)**/${name}/**`);
 const TRAILER = 'Crew-Task';
 
+export interface FileChange {
+  status: 'added' | 'modified' | 'deleted' | 'renamed';
+  path: string;
+  /** 改名前的路径，其他情况与 path 相同。 */
+  oldPath: string;
+}
+
 /** 一个任务独占的分支和目录。只有它会产生提交，模型不能直接提交。 */
 export class Worktree {
   private constructor(
@@ -90,10 +97,56 @@ export class Worktree {
     const commit = (await this.git([...(await this.identity()), 'commit-tree', tree, '-p', 'HEAD', '-m', `backup ${this.store.id}`])).trim();
     const ref = `refs/${PRODUCT.branchPrefix}/backup/${this.store.id}/${Date.now()}`;
     await this.git(['update-ref', ref, commit, '']);
+    await this.discardChanges();
+    return ref;
+  }
+
+  /** 已跟踪文件中被改动或删除的。 */
+  async trackedChanges(): Promise<string[]> {
+    return (await this.git(['diff', '--name-only', '--no-renames', '-z', 'HEAD'])).split('\0').filter(Boolean);
+  }
+
+  private async untrackedFiles(): Promise<string[]> {
+    return (await this.git(['ls-files', '--others', '--exclude-standard', '-z', '--', '.', ...EXCLUDES])).split('\0').filter(Boolean);
+  }
+
+  /** 只留下符合条件的新文件，其余改动存成备份后还原。 */
+  async keepOnlyNewFiles(allowed: (path: string) => boolean): Promise<{ kept: string[]; tampered: string[]; ref?: string }> {
+    const tampered = await this.trackedChanges();
+    const untracked = await this.untrackedFiles();
+    const kept = untracked.filter(allowed);
+    if (tampered.length === 0 && kept.length === untracked.length) return { kept, tampered };
+    const ref = await this.setAside();
+    if (ref && kept.length > 0) await this.git(['checkout', '--quiet', ref, '--', ...kept.map(path => `:(literal)${path}`)]);
+    return { kept, tampered, ref };
+  }
+
+  /** 丢弃所有未提交的改动。调用前必须确认内容已备份，或者只是重跑命令的产物。 */
+  async discardChanges(): Promise<void> {
     await this.git(['reset', '--hard', '--quiet', 'HEAD']);
     // 保留依赖目录，免得重新安装。
     await this.git(['clean', '-fdq', ...NEVER_COMMIT.flatMap(name => ['-e', name])]);
-    return ref;
+  }
+
+  async changedFiles(from: string, to: string): Promise<FileChange[]> {
+    const parts = (await this.git(['diff', '--name-status', '-M', '-z', from, to])).split('\0');
+    const changes: FileChange[] = [];
+    while (parts.length > 1) {
+      const code = parts.shift()!;
+      const oldPath = parts.shift()!;
+      if (code.startsWith('R') || code.startsWith('C')) changes.push({ status: 'renamed', oldPath, path: parts.shift()! });
+      else changes.push({ status: code === 'A' ? 'added' : code === 'D' ? 'deleted' : 'modified', path: oldPath, oldPath });
+    }
+    return changes;
+  }
+
+  /** 某个提交里的文件内容，不存在时返回 undefined。 */
+  async fileAt(commit: string, path: string): Promise<string | undefined> {
+    try {
+      return await this.git(['show', '--no-textconv', `${commit}:${path}`]);
+    } catch {
+      return undefined;
+    }
   }
 
   /** 任务分支相对起点的完整差异。 */
@@ -101,8 +154,9 @@ export class Worktree {
     return this.git(['diff', '--no-ext-diff', '--no-textconv', this.record.base, 'HEAD']);
   }
 
-  async commitCount(): Promise<number> {
-    return Number((await this.git(['rev-list', '--count', `${this.record.base}..HEAD`])).trim());
+  /** 任务分支上的全部提交，从旧到新。 */
+  async commits(): Promise<string[]> {
+    return (await this.git(['rev-list', '--reverse', `${this.record.base}..HEAD`])).split('\n').filter(Boolean);
   }
 
   /** 任务被放弃且没有任何提交时，移除空的分支和目录。 */

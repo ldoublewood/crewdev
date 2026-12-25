@@ -1,6 +1,6 @@
 import { realpath } from 'node:fs/promises';
 import { basename, dirname, join, relative, resolve } from 'node:path';
-import { LocalFilesystem } from '@mastra/core/workspace';
+import { LocalFilesystem, type LocalFilesystemOptions } from '@mastra/core/workspace';
 
 type Fs = LocalFilesystem;
 
@@ -9,6 +9,13 @@ type Fs = LocalFilesystem;
  * worktree 里的 .git 是一个指向真实仓库的文件，改掉它就能让后续的 git 命令作用到别处。
  */
 export class GuardedFilesystem extends LocalFilesystem {
+  constructor(
+    options: LocalFilesystemOptions,
+    private readonly allowPath: (path: string) => boolean = () => true,
+  ) {
+    super(options);
+  }
+
   override async writeFile(...args: Parameters<Fs['writeFile']>) {
     await this.guard(args[0]);
     return super.writeFile(...args);
@@ -26,7 +33,7 @@ export class GuardedFilesystem extends LocalFilesystem {
     return super.rmdir(...args);
   }
   override async mkdir(...args: Parameters<Fs['mkdir']>) {
-    await this.guard(args[0]);
+    await this.guard(args[0], false, false);
     return super.mkdir(...args);
   }
   override async copyFile(...args: Parameters<Fs['copyFile']>) {
@@ -39,13 +46,14 @@ export class GuardedFilesystem extends LocalFilesystem {
     return super.moveFile(...args);
   }
 
-  private async guard(path: string, removes = false): Promise<void> {
+  private async guard(path: string, removes = false, checkAllowed = true): Promise<void> {
     const root = await realpath(this.basePath);
     // 字面路径和解析符号链接之后的路径都要检查。
     for (const target of [resolve(this.basePath, path), await resolveLinks(resolve(this.basePath, path))]) {
       for (const base of [this.basePath, root]) {
         const rel = relative(base, target);
         if (rel.split('/').some(part => part.toLowerCase() === '.git')) throw new Error(`不允许修改 .git：${path}`);
+        if (checkAllowed && !rel.startsWith('..') && !this.allowPath(rel)) throw new Error(`没有权限修改这个文件：${path}`);
         if (removes && rel === '') throw new Error('不允许删除或移动任务目录本身');
       }
     }

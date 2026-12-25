@@ -16,6 +16,9 @@ import { countUncommitted, findRepoRoot } from './git/repository.js';
 import { Worktree } from './git/worktree.js';
 import { createRedactor, resolveModel as resolveConfiguredModel } from './models/resolve-model.js';
 import { checkResponse, type UserPrompt, type UserResponse } from './prompts.js';
+import { buildReport } from './report/build-report.js';
+import { renderMarkdown } from './report/render-markdown.js';
+import type { Verdict, VerdictReason } from './verification/conclusion.js';
 import { RepoStore, type TaskRecord, type TaskStore } from './store/task-store.js';
 import { createCrewWorkflow, WORKFLOW_ID, type Workbench } from './workflow/crew-workflow.js';
 
@@ -38,8 +41,8 @@ export type TaskOutcome =
   | { taskId: string; status: 'waiting'; prompt: UserPrompt }
   /** 用户中断，进度已保存，可以 resume。 */
   | { taskId: string; status: 'interrupted' | 'rejected' }
-  | { taskId: string; status: 'completed'; branch: string; commits: number }
-  | { taskId: string; status: 'failed'; error: string };
+  | { taskId: string; status: 'completed'; branch: string; commits: number; verdict: Verdict; reason: VerdictReason; reportPath: string }
+  | { taskId: string; status: 'failed'; error: string; reportPath?: string };
 
 export interface TaskInfo {
   id: string;
@@ -119,6 +122,13 @@ export class Engine {
     settle(answer);
   }
 
+  /** 已结束任务的验收报告（Markdown）。 */
+  report(taskId: string): string {
+    const report = this.tasks.open(taskId).readReport();
+    if (report === undefined) throw new CrewError('REPORT_NOT_READY', taskId);
+    return report;
+  }
+
   /** 安全停下：中止模型调用、结束正在运行的命令并保存进度。正在等待的调用会返回 interrupted。 */
   interrupt(): void {
     for (const controller of this.running) controller.abort();
@@ -166,7 +176,7 @@ export class Engine {
       if (!saved) {
         result = await Promise.race([interrupted, run.start({ inputData: {} })]);
       } else if (saved.status === 'suspended') {
-        if (!answer) return await this.settle(store, 'suspended');
+        if (!answer) return await this.settle(store, config, 'suspended');
         store.writeTask({ ...store.readTask(), status: 'running' });
         result = await Promise.race([interrupted, run.resume({ resumeData: answer })]);
       } else if (saved.status === 'success' || saved.status === 'failed') {
@@ -179,7 +189,7 @@ export class Engine {
         emit({ type: 'task_interrupted' });
         return { taskId: store.id, status: 'interrupted' };
       }
-      return await this.settle(store, result.status, result.error);
+      return await this.settle(store, config, result.status, result.error);
     } finally {
       this.running.delete(controller);
       await closeWorkbench?.();
@@ -247,7 +257,7 @@ export class Engine {
     });
   }
 
-  private async settle(store: TaskStore, workflowStatus: string, error?: unknown): Promise<TaskOutcome> {
+  private async settle(store: TaskStore, config: CrewConfig, workflowStatus: string, error?: unknown): Promise<TaskOutcome> {
     const { error: _previous, ...task } = store.readTask();
     const emit = this.emitter(store);
     if (workflowStatus === 'suspended') {
@@ -267,14 +277,29 @@ export class Engine {
         return { taskId: store.id, status: 'rejected' };
       }
       const worktree = await Worktree.open(this.repoRoot, store);
+      const report = await buildReport({ store, worktree, config });
+      const reportPath = store.writeReport(report, renderMarkdown(report, config.language));
       store.writeTask({ ...task, status: 'completed' });
-      emit({ type: 'task_finished', status: 'completed' });
-      return { taskId: store.id, status: 'completed', branch: worktree.record.branch, commits: await worktree.commitCount() };
+      emit({ type: 'task_finished', status: 'completed', reportPath });
+      const { verdict, reason } = report.conclusion;
+      return { taskId: store.id, status: 'completed', branch: worktree.record.branch, commits: (await worktree.commits()).length, verdict, reason, reportPath };
     }
     const message = errorMessage(error) ?? `workflow ${workflowStatus}`;
+    const reportPath = await this.reportFailure(store, config, message);
     store.writeTask({ ...task, status: 'failed', error: message });
-    emit({ type: 'task_finished', status: 'failed', error: message });
-    return { taskId: store.id, status: 'failed', error: message };
+    emit({ type: 'task_finished', status: 'failed', error: message, reportPath });
+    return { taskId: store.id, status: 'failed', error: message, reportPath };
+  }
+
+  /** 中途失败也要如实报告做到了哪一步。报告本身出错时不能掩盖原来的错误。 */
+  private async reportFailure(store: TaskStore, config: CrewConfig, error: string): Promise<string | undefined> {
+    if (!store.readWorktree()) return undefined;
+    try {
+      const report = await buildReport({ store, worktree: await Worktree.open(this.repoRoot, store), config, error });
+      return store.writeReport(report, renderMarkdown(report, config.language));
+    } catch {
+      return undefined;
+    }
   }
 
   /** 事件先落盘，再通知界面。 */

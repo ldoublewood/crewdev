@@ -28,6 +28,10 @@ export type EngineEventBody =
   | { type: 'step_committed'; step: string; commit?: string }
   | { type: 'file_changed'; role: Role; path: string }
   | { type: 'changes_set_aside'; reason: 'interrupted' | 'tester'; ref: string }
+  /** 第 0 轮是首次验证，之后每轮先返工再验证。 */
+  | { type: 'rework_started'; round: number; maxRounds: number; criteria: string[] }
+  | { type: 'recheck_started'; round: number }
+  | { type: 'review_finished'; round: number; passed: number; failed: number; unverified: number }
   | { type: 'approval_requested'; request: ApprovalRequest }
   | { type: 'command_started'; role: Role; command: string }
   | { type: 'command_finished'; role: Role; commandId: string; command: string; exitCode: number; durationMs: number }
@@ -36,7 +40,7 @@ export type EngineEventBody =
   | { type: 'waiting_for_user'; prompt: UserPrompt }
   | { type: 'task_resumed' }
   | { type: 'task_interrupted' }
-  | { type: 'task_finished'; status: 'completed' | 'rejected' | 'failed'; error?: string };
+  | { type: 'task_finished'; status: 'completed' | 'rejected' | 'failed'; error?: string; reportPath?: string };
 
 export type EngineEvent = { taskId: string; at: string } & EngineEventBody;
 export type EngineListener = (event: EngineEvent) => void;

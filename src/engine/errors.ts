@@ -8,6 +8,7 @@ export type CrewErrorCode =
   | 'GIT_FAILED'
   | 'WORKTREE_MISSING'
   | 'APPROVAL_NOT_FOUND'
+  | 'REPORT_NOT_READY'
   | 'EMPTY_REQUEST'
   | 'TASK_NOT_FOUND'
   | 'TASK_LOCKED'

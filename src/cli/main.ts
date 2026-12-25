@@ -21,6 +21,10 @@ async function main(args: string[]): Promise<number> {
     }
     m = messagesFor(engine.config().language);
     if (command === 'status' && rest.length === 0) return showStatus(engine, m);
+    if (command === 'report' && rest.length === 1) {
+      process.stdout.write(engine.report(rest[0]!));
+      return 0;
+    }
     if (command === 'run' && rest.length > 0) {
       return await drive(engine, m, () => engine.start(rest.join(' ')));
     }
@@ -73,13 +77,14 @@ async function drive(engine: Engine, m: Messages, begin: () => Promise<TaskOutco
       return process.stdin.isTTY ? 130 : 3;
     case 'failed':
       p.log.error(clean(m.failed(outcome.error)));
+      if (outcome.reportPath) p.log.info(m.reportSaved(outcome.reportPath, outcome.taskId));
       return 1;
     case 'rejected':
       p.log.warn(m.rejected);
       return 0;
     case 'completed':
       p.log.success(m.completed(outcome.branch, outcome.commits));
-      p.log.warn(m.notVerified);
+      showVerdict(outcome, m);
       return 0;
   }
 }
@@ -97,6 +102,14 @@ function answerApproval(engine: Engine, request: ApprovalRequest, m: Messages): 
     else engine.interrupt();
   });
   return approvalQueue;
+}
+
+function showVerdict({ verdict, reason, reportPath, taskId }: Extract<TaskOutcome, { status: 'completed' }>, m: Messages): void {
+  const text = `${m.verdicts[verdict]}（${m.verdictReasons[reason]}）`;
+  if (verdict === 'merge') p.log.success(text);
+  else if (verdict === 'review') p.log.warn(text);
+  else p.log.error(text);
+  p.log.info(m.reportSaved(reportPath, taskId));
 }
 
 function showModelNotices(config: CrewConfig, m: Messages): void {
@@ -133,6 +146,12 @@ function showEvent(event: EngineEvent, config: CrewConfig, m: Messages): void {
       return p.log.message(clean(m.fileChanged(event.path)));
     case 'changes_set_aside':
       return p.log.warn(`${m.setAside[event.reason]}：${event.ref}`);
+    case 'rework_started':
+      return p.log.warn(m.rework(event.round, event.maxRounds, event.criteria.join('、')));
+    case 'recheck_started':
+      return p.log.step(m.recheck);
+    case 'review_finished':
+      return p.log.info(m.reviewed(event.passed, event.failed, event.unverified));
     case 'command_started':
       return p.log.message(clean(m.commandStarted(event.command)));
     case 'command_finished':

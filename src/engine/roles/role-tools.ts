@@ -21,6 +21,15 @@ export function createRoleWorkspace(env: ExecutionEnvironment, access: 'read' | 
   });
 }
 
+/** 测试员可以读全部文件，但只能写 allowPath 允许的文件。 */
+export function createTesterWorkspace(env: ExecutionEnvironment, allowPath: (path: string) => boolean): Workspace {
+  const enabled = [...READ_TOOLS, FILESYSTEM.WRITE_FILE, FILESYSTEM.EDIT_FILE];
+  return new Workspace({
+    filesystem: env.filesystem('write', allowPath),
+    tools: { enabled: false, ...Object.fromEntries(enabled.map(name => [name, { enabled: true }])) },
+  });
+}
+
 export function createCommandTool(role: Role, runner: CommandRunner) {
   return createTool({
     id: 'run_command',

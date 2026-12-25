@@ -45,6 +45,27 @@ export function classifyCommand(command: string, ctx: PolicyContext): CommandVer
   return verdict.build(prefixed);
 }
 
+/** 只读取或打印内容的命令：退出码为 0 只说明命令能运行，不能证明任何标准。 */
+const PASSIVE = new Set('cd exit set wait ls cat head tail wc sort uniq cut tr nl pwd echo printf true sleep which type date basename dirname realpath stat file tree seq find mkdir touch cp mv chmod'.split(' '));
+
+/**
+ * 判断一条命令的退出码能否作为“通过”的证据。能则返回 undefined，否则返回原因。
+ * `npm test | tail`、`npm test; echo done` 这类写法会用后一条命令的退出码掩盖前面的失败。
+ */
+export function evidenceProblem(command: string): string | undefined {
+  const { commands, operators, complex } = parseShell(command);
+  if (complex) return '包含无法可靠分析的 shell 语法';
+  if (operators.some(op => op !== '&&')) return '用管道、分号、换行或 || 连接了多条命令，退出码可能掩盖失败';
+  const checks = commands.some(({ words }) => {
+    const [head = '', ...args] = unwrap(words);
+    const name = head.split('/').at(-1)!;
+    if (!name || PASSIVE.has(name)) return false;
+    if (name === 'git') return args[0] === 'grep' || (args[0] === 'diff' && args.some(a => a === '--exit-code' || a === '--quiet'));
+    return !(args.length === 1 && /^(--version|-v|-V|--help|-h|version|help)$/.test(args[0]!));
+  });
+  return checks ? undefined : '只读取或打印了内容，没有检查任何结果';
+}
+
 class VerdictBuilder {
   private decision: CommandDecision = 'allow';
   private readonly reasons = new Set<string>();
@@ -202,8 +223,11 @@ interface SimpleCommand {
 }
 
 /** 只解析简单的命令序列；遇到命令替换、子 shell、变量等一律标为 complex。 */
-function parseShell(input: string): { commands: SimpleCommand[]; complex: boolean } {
+function parseShell(input: string): { commands: SimpleCommand[]; operators: string[]; complex: boolean } {
   const commands: SimpleCommand[] = [];
+  /** 相邻两条命令之间的连接符。 */
+  const operators: string[] = [];
+  let operator = '';
   let current: SimpleCommand = { words: [], writes: [] };
   let word: string | undefined;
   let redirect: 'write' | 'read' | undefined;
@@ -218,7 +242,11 @@ function parseShell(input: string): { commands: SimpleCommand[]; complex: boolea
   };
   const endCommand = () => {
     endWord();
-    if (current.words.length || current.writes.length) commands.push(current);
+    if (current.words.length || current.writes.length) {
+      if (commands.length > 0) operators.push(operator);
+      commands.push(current);
+      operator = '';
+    }
     current = { words: [], writes: [] };
   };
 
@@ -226,7 +254,7 @@ function parseShell(input: string): { commands: SimpleCommand[]; complex: boolea
     const c = input[i]!;
     if (c === "'") {
       const end = input.indexOf("'", i + 1);
-      if (end < 0) return { commands, complex: true };
+      if (end < 0) return { commands, operators, complex: true };
       // 单引号里的 $ 是普通字符，换成等宽字符避免被当成变量。
       word = (word ?? '') + input.slice(i + 1, end).replaceAll('$', '＄');
       i = end;
@@ -242,7 +270,7 @@ function parseShell(input: string): { commands: SimpleCommand[]; complex: boolea
         else if (input[i] === '$' || input[i] === '`') complex = true;
         word += input[i];
       }
-      if (i >= input.length) return { commands, complex: true };
+      if (i >= input.length) return { commands, operators, complex: true };
     } else if (c === '\\') {
       if (input[i + 1] === '\n') i++;
       else word = (word ?? '') + (input[++i] ?? '');
@@ -278,6 +306,9 @@ function parseShell(input: string): { commands: SimpleCommand[]; complex: boolea
       endWord();
     } else if (c === ';' || c === '|' || c === '&' || c === '\n') {
       endCommand();
+      const double = (c === '&' || c === '|') && input[i + 1] === c;
+      if (double) i++;
+      operator ||= double ? c + c : c;
     } else if (/\s/.test(c)) {
       endWord();
     } else {
@@ -287,5 +318,5 @@ function parseShell(input: string): { commands: SimpleCommand[]; complex: boolea
   endCommand();
   // if、for、while、eval、source 等会让后面的单词不再是简单命令。
   if (commands.some(cmd => /^(if|then|else|elif|fi|for|while|until|do|done|case|esac|function|eval|source|\.|!|sh|bash|zsh|dash|xargs|parallel|watch|script|setsid)$/.test(cmd.words[0] ?? ''))) complex = true;
-  return { commands, complex };
+  return { commands, operators, complex };
 }

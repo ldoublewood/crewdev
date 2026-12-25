@@ -1,0 +1,2 @@
+{ "title": "跨多个文件增加功能", "difficulty": "中等",
+  "request": "给待办工具增加优先级：high、normal、low 三种，默认 normal。用法是 node cli.js add 内容 --priority high，--priority 可以出现在内容前面或后面。list 按 high、normal、low 排序，同级按添加顺序，每行格式改为“编号 [x或空格] (优先级) 内容”。优先级不合法时向标准错误输出说明，退出码为 1，并且不写入数据。旧数据文件里没有优先级的条目按 normal 处理。" }

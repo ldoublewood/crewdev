@@ -2,8 +2,7 @@
 
 在终端里运行的多智能体软件团队。你用一句话描述需求，产品经理、架构师、工程师、测试员四个 agent 协作完成，最后交付一个 Git 分支和一份验收报告。
 
-> **当前进度：里程碑 4（可信交付）。** 能完成从需求到验收报告的完整流程。
-> 还没有预算上限和 `clean` 命令，模型接口临时出错会让任务失败，这些在里程碑 5 提供。
+> 第一版功能已完成，仍属早期版本。真实模型目前只在小任务上试过；在大仓库和需要安装依赖的项目上的效果还没有验证。
 
 ## 验收报告怎么看
 
@@ -50,10 +49,12 @@ node /path/to/crewdev/out/dist/cli/main.js run "需求描述"
 node /path/to/crewdev/out/dist/cli/main.js status
 node /path/to/crewdev/out/dist/cli/main.js resume <任务ID>
 node /path/to/crewdev/out/dist/cli/main.js report <任务ID>
+node /path/to/crewdev/out/dist/cli/main.js clean <任务ID>
 ```
 
 - 两个确认点可以选择：同意、提意见让它重做、在编辑器（`$EDITOR`）里直接改、放弃。
-- 按 Ctrl+C 随时退出，之后用 `resume` 继续。
+- 按 Ctrl+C 随时退出，之后用 `resume` 继续。进程崩溃、模型接口出错（如余额不足、网络中断）后同样可以继续。
+- `clean` 删除任务的工作目录和依赖缓存，保留分支、提交、日志和报告。分支需要你自己合并或删除。
 - 配置在仓库的 `.crewdev/config.json`，`language` 可设为 `zh` 或 `en`。
 - 任务数据在 `~/.crewdev/`，可用环境变量 `CREWDEV_HOME` 换位置。
 - 中断时未完成的改动、测试员运行命令产生的改动，会存到 `refs/crewdev/backup/` 下，不会直接丢掉。
@@ -79,7 +80,8 @@ node /path/to/crewdev/out/dist/cli/main.js report <任务ID>
 ```
 
 - 密钥只从环境变量读取（DeepSeek 是 `DEEPSEEK_API_KEY`），不要写进配置。
-- 价格是每百万 token 的单价，请以供应商官网为准；没填价格时费用显示「未知」。**目前还没有预算上限**，里程碑 5 提供。
+- 价格是每百万 token 的单价，请以供应商官网为准；没填价格时费用显示「未知」。没有价格时费用上限不生效。
+- `budget` 设置每个任务的上限：`maxCost`（费用）和 `maxTokens`（默认 200 万），`null` 表示不限。用到 80% 时提醒，达到上限时暂停并询问。用量在每次调用结束后才知道，所以可能略微超出。
 - `commands` 里可以设置：`allow`（跳过确认的命令前缀）、`timeoutSeconds`、`isolation`（`auto` 或 `off`）、`readOnlyPaths`（隔离环境里额外可读的路径）、`env`（允许传给命令的环境变量名）。
 
 ## 开发
@@ -87,6 +89,16 @@ node /path/to/crewdev/out/dist/cli/main.js report <任务ID>
 ```bash
 corepack pnpm typecheck && corepack pnpm test
 ```
+
+### 代码结构
+
+| 目录 | 内容 |
+|---|---|
+| `src/engine` | 核心引擎，只提供接口和事件流，不向终端输出 |
+| `src/cli` | 命令行界面，只使用引擎的公开入口 |
+| `test` | 模拟模型测试，不联网、不花钱 |
+| `test-live` | 真实模型测试和对比评测 |
+| `examples` | 5 个示例任务，带隐藏检查和参考答案 |
 
 真实模型测试会产生费用，只能手动运行：`corepack pnpm build && node test-live/small-task.mjs --spend-money`。
 

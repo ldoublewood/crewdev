@@ -1,0 +1,2 @@
+{ "title": "修复分页的错误", "difficulty": "较容易",
+  "request": "paginate 有错误：最后一页不满时数据会丢，hasNext 也不对。请修复，并满足：空列表的 totalPages 为 0；页码超出范围时返回空的 items，不抛错，此时 hasNext 为 false，hasPrev 只要 totalPages 大于 0 且 page 大于 1 就为 true；page 或 size 不是正整数时抛 RangeError；不能修改传入的数组。" }

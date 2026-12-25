@@ -212,7 +212,7 @@ function showStatus(engine: Engine, m: Messages): number {
   const tasks = engine.listTasks();
   if (tasks.length === 0) console.log(m.noTasks);
   for (const task of tasks) {
-    console.log(`${task.id}  ${m.statuses[task.status]}  ${m.used(task.tokens, formatCost(task.cost, config, m))}  ${stripControls(task.request).slice(0, 60)}`);
+    console.log(`${task.id}  ${task.cleaned && (task.status === 'waiting' || task.status === 'interrupted') ? m.cleanedUnfinished : m.statuses[task.status]}  ${m.used(task.tokens, formatCost(task.cost, config, m))}  ${stripControls(task.request).slice(0, 60)}`);
     const details = [task.role && m.progress(m.roles[task.role], task.completedTasks, task.reworks), task.branch, task.cleaned && m.cleanedMark];
     console.log(`  ${details.filter(Boolean).join('  ')}`);
     if (task.error) console.log(`  ${stripControls(task.error)}`);

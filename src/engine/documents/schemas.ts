@@ -1,0 +1,94 @@
+import { z } from 'zod';
+
+const text = z.string().trim().min(1);
+
+function unique(values: string[]): boolean {
+  return new Set(values).size === values.length;
+}
+
+export const requirementsSchema = z.object({
+  goal: text.describe('一句话说明要达成的目标'),
+  scope: z.array(text).min(1).describe('本次要做的事'),
+  outOfScope: z.array(text).describe('明确不做的事'),
+  acceptanceCriteria: z
+    .array(
+      z.object({
+        id: z.string().regex(/^AC-\d+$/, '编号格式应为 AC-1、AC-2……'),
+        description: text.describe('可以用命令验证的验收标准'),
+      }),
+    )
+    .min(1)
+    .refine(items => unique(items.map(i => i.id)), '验收标准编号不能重复'),
+});
+export type Requirements = z.infer<typeof requirementsSchema>;
+
+/** 方案必须覆盖全部验收标准，且不能引用不存在的编号，所以按需求文档生成校验规则。 */
+export function designSchemaFor(requirements: Requirements) {
+  const known = requirements.acceptanceCriteria.map(c => c.id);
+  return designShape.superRefine((design, ctx) => {
+    const covered = new Set(design.tasks.flatMap(t => t.criteria));
+    const unknown = [...covered].filter(id => !known.includes(id));
+    const missing = known.filter(id => !covered.has(id));
+    if (unknown.length) ctx.addIssue({ code: 'custom', path: ['tasks'], message: `引用了不存在的验收标准：${unknown.join(', ')}` });
+    if (missing.length) ctx.addIssue({ code: 'custom', path: ['tasks'], message: `没有任务覆盖验收标准：${missing.join(', ')}` });
+  });
+}
+
+const designShape = z.object({
+  approach: text.describe('整体方案'),
+  files: z
+    .array(z.object({ path: text, change: z.enum(['create', 'modify', 'delete']), reason: text }))
+    .describe('涉及的文件'),
+  tasks: z
+    .array(
+      z.object({
+        id: z.string().regex(/^T-\d+$/, '编号格式应为 T-1、T-2……'),
+        title: text,
+        description: text,
+        criteria: z.array(z.string()).describe('这个任务对应的验收标准编号'),
+      }),
+    )
+    .min(1)
+    .refine(items => unique(items.map(i => i.id)), '任务编号不能重复'),
+  risks: z.array(text),
+});
+export type Design = z.infer<typeof designShape>;
+
+const implementationShape = z.object({
+  tasks: z.array(z.object({ taskId: z.string(), summary: text.describe('做了什么、为什么') })),
+});
+export type Implementation = z.infer<typeof implementationShape>;
+
+export function implementationSchemaFor(design: Design) {
+  return implementationShape.superRefine((doc, ctx) => {
+    requireSameIds(doc.tasks.map(t => t.taskId), design.tasks.map(t => t.id), 'tasks', ctx);
+  });
+}
+
+const verificationShape = z.object({
+  results: z.array(
+    z.object({
+      criterionId: z.string(),
+      status: z.enum(['passed', 'failed', 'unverified']),
+      evidence: z.array(z.string()).describe('执行日志编号；没有执行过命令就留空'),
+      notes: z.string(),
+    }),
+  ),
+});
+export type Verification = z.infer<typeof verificationShape>;
+
+export function verificationSchemaFor(requirements: Requirements) {
+  return verificationShape.superRefine((doc, ctx) => {
+    requireSameIds(doc.results.map(r => r.criterionId), requirements.acceptanceCriteria.map(c => c.id), 'results', ctx);
+  });
+}
+
+function requireSameIds(actual: string[], expected: string[], path: string, ctx: z.RefinementCtx): void {
+  const same = unique(actual) && actual.length === expected.length && expected.every(id => actual.includes(id));
+  if (!same) ctx.addIssue({ code: 'custom', path: [path], message: `必须与这些编号一一对应：${expected.join(', ')}` });
+}
+
+export const MAX_QUESTIONS = 3;
+export const questionsSchema = z.object({
+  questions: z.array(text).min(1).max(MAX_QUESTIONS).describe('只问会影响结果的关键歧义'),
+});

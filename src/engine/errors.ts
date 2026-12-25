@@ -1,0 +1,25 @@
+export type CrewErrorCode =
+  | 'NOT_A_GIT_REPO'
+  | 'CONFIG_MISSING'
+  | 'CONFIG_INVALID'
+  | 'CONFIG_EXISTS'
+  | 'MODEL_UNSUPPORTED'
+  | 'EMPTY_REQUEST'
+  | 'TASK_NOT_FOUND'
+  | 'TASK_LOCKED'
+  | 'TASK_NOT_RESUMABLE'
+  | 'STALE_PROMPT'
+  | 'INVALID_RESPONSE'
+  | 'ROLE_FAILED'
+  | 'STORE_CORRUPT';
+
+/** 引擎抛出的可预期错误。界面按 code 显示对应语言的文案，detail 是补充信息。 */
+export class CrewError extends Error {
+  constructor(
+    readonly code: CrewErrorCode,
+    readonly detail = '',
+  ) {
+    super(detail ? `${code}: ${detail}` : code);
+    this.name = 'CrewError';
+  }
+}

@@ -7,6 +7,10 @@ export interface ModelUsage {
   outputTokens: number;
 }
 
+export function hasPrice(model: string, pricing: CrewConfig['pricing']): boolean {
+  return model === DEMO_MODEL || model in pricing.models;
+}
+
 /** 按配置的价格表计算费用。没有价格时返回 undefined，不猜测。 */
 export function costOf(model: string, usage: ModelUsage, pricing: CrewConfig['pricing']): number | undefined {
   if (model === DEMO_MODEL) return 0;

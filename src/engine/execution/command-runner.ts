@@ -3,6 +3,7 @@ import type { ApprovalAnswer, ApprovalRequest } from '../approvals.js';
 import type { EngineEventBody } from '../events.js';
 import type { CommandRecord, TaskStore } from '../store/task-store.js';
 import { classifyCommand, evidenceProblem } from './command-policy.js';
+import { sayIn, type Language } from '../language.js';
 import type { ExecutionEnvironment } from './environment.js';
 
 const MODEL_OUTPUT_CHARS = 12_000;
@@ -12,6 +13,7 @@ export interface CommandRunnerOptions {
   env: ExecutionEnvironment;
   store: TaskStore;
   allowPrefixes: string[];
+  language: Language;
   timeoutMs: number;
   signal: AbortSignal;
   /** 当前提交，记进日志，用来说明命令是针对哪一版代码运行的。 */
@@ -48,7 +50,7 @@ export class CommandRunner {
 
   /** 删除文件也需要用户同意，走同一套确认和记录。 */
   async approveDelete(role: Role, path: string): Promise<string | undefined> {
-    const answer = await this.approve(role, 'delete', `delete ${path}`, ['会删除文件'], false);
+    const answer = await this.approve(role, 'delete', `delete ${path}`, [sayIn(this.options.language)('会删除文件', 'deletes files')], false);
     return answer.allowed ? undefined : answer.message;
   }
 
@@ -56,7 +58,7 @@ export class CommandRunner {
     const { timeoutSeconds, recheckOf } = options;
     const { env, store, signal, emit, redact } = this.options;
     signal.throwIfAborted();
-    const verdict = classifyCommand(command, { root: env.root, isolated: env.isolation !== 'none', allowPrefixes: this.options.allowPrefixes });
+    const verdict = classifyCommand(command, { root: env.root, isolated: env.isolation !== 'none', allowPrefixes: this.options.allowPrefixes, language: this.options.language });
     const base = {
       role,
       command: redact(command),
@@ -76,7 +78,7 @@ export class CommandRunner {
       const answer = await this.approve(role, 'command', command, verdict.reasons, verdict.network);
       if (!answer.allowed) {
         const record = store.appendCommand({ ...base, outcome: 'rejected' });
-        emit({ type: 'command_blocked', role, commandId: record.id, command: record.command, reasons: ['用户没有同意'] });
+        emit({ type: 'command_blocked', role, commandId: record.id, command: record.command, reasons: [sayIn(this.options.language)('用户没有同意', 'not approved by the user')] });
         return { record, message: answer.message };
       }
     }

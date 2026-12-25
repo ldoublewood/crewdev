@@ -2,6 +2,7 @@ import type { CrewConfig, Role } from '../config/config.js';
 import { ROLES } from '../config/config.js';
 import { designSchemaFor, requirementsSchema, type Design, type Requirements } from '../documents/schemas.js';
 import { evidenceProblem } from '../execution/command-policy.js';
+import { sayIn } from '../language.js';
 import type { FileChange, Worktree } from '../git/worktree.js';
 import type { CheckedCriterion, CommandRecord, TaskStore } from '../store/task-store.js';
 import { conclude, type Verdict, type VerdictReason } from '../verification/conclusion.js';
@@ -53,6 +54,7 @@ export interface ReportInput {
 }
 
 export async function buildReport({ store, worktree, config, error }: ReportInput): Promise<Report> {
+  const say = sayIn(config.language);
   const task = store.readTask();
   const { base, branch } = worktree.record;
   const head = await worktree.head();
@@ -66,7 +68,7 @@ export async function buildReport({ store, worktree, config, error }: ReportInpu
   // 只采用针对最终代码的结论。最后一轮没核对完时，之前几轮的结论已经过时。
   const criteria = (requirements?.acceptanceCriteria ?? []).map(({ id, description }) => {
     const checked = last?.checked?.find(c => c.criterionId === id);
-    return { description, ...(checked ?? { criterionId: id, status: 'unverified' as const, reason: '流程在验证完成之前停止', evidence: [], notes: '' }) };
+    return { description, ...(checked ?? { criterionId: id, status: 'unverified' as const, reason: say('流程在验证完成之前停止', 'the flow stopped before verification finished'), evidence: [], notes: '' }) };
   });
 
   const weakenedTests = await detectWeakening(worktree, base, head, rounds.flatMap(r => r.testCommit ?? []));
@@ -84,9 +86,9 @@ export async function buildReport({ store, worktree, config, error }: ReportInpu
   for (const { fix, testCommit, round, checked } of rounds) {
     if (fix) {
       const fixed = (rounds[round - 1]?.checked ?? []).filter(c => c.status === 'failed').map(c => c.criterionId);
-      changes.push({ purpose: `返工 ${round}：${fixed.join('、')}`, explanation: fix.summary, commit: fix.commit, files: await filesOf(fix.commit) });
+      changes.push({ purpose: say(`返工 ${round}：${fixed.join('、')}`, `Rework ${round}: ${fixed.join(', ')}`), explanation: fix.summary, commit: fix.commit, files: await filesOf(fix.commit) });
     }
-    if (testCommit) changes.push({ purpose: '测试员新增测试', explanation: checked ? '' : '尚未核对', commit: testCommit, files: await filesOf(testCommit) });
+    if (testCommit) changes.push({ purpose: say('测试员新增测试', 'Tests added by the tester'), explanation: checked ? '' : say('尚未核对', 'Not checked yet'), commit: testCommit, files: await filesOf(testCommit) });
   }
 
   const known = new Set(changes.map(c => c.commit));

@@ -1,4 +1,5 @@
 import { isAbsolute, relative, resolve } from 'node:path';
+import { sayIn, type Language, type Say } from '../language.js';
 
 export type CommandDecision = 'allow' | 'confirm' | 'deny';
 
@@ -17,6 +18,7 @@ export interface PolicyContext {
   isolated: boolean;
   /** 用户在配置里放行的命令前缀，只能跳过确认，不能解除禁止。 */
   allowPrefixes: string[];
+  language?: Language;
 }
 
 /**
@@ -24,18 +26,18 @@ export interface PolicyContext {
  * 文字判断天然可以被绕过（比如在脚本里做事），真正的边界是系统隔离。
  */
 export function classifyCommand(command: string, ctx: PolicyContext): CommandVerdict {
-  const verdict = new VerdictBuilder();
+  const verdict = new VerdictBuilder(sayIn(ctx.language ?? 'zh'));
   const parsed = parseShell(command);
-  if (parsed.complex) verdict.confirm('包含无法可靠分析的 shell 语法');
-  if (parsed.commands.length === 0) verdict.confirm('没有识别出命令');
+  if (parsed.complex) verdict.confirm(verdict.say('包含无法可靠分析的 shell 语法', 'contains shell syntax that cannot be analysed reliably'));
+  if (parsed.commands.length === 0) verdict.confirm(verdict.say('没有识别出命令', 'no command recognised'));
   let cwd: string | undefined = ctx.root;
   for (const simple of parsed.commands) {
     const { words } = simple;
     for (const target of simple.writes) checkWrite(target, cwd, ctx, verdict);
     if (words[0] === 'cd') {
       cwd = words.length === 2 && isLiteral(words[1]!) && cwd ? resolve(cwd, words[1]!) : undefined;
-      if (!cwd) verdict.confirm('无法确定要切换到哪个目录');
-      else if (!inside(ctx.root, cwd)) verdict.deny('离开了任务目录');
+      if (!cwd) verdict.confirm(verdict.say('无法确定要切换到哪个目录', 'cannot tell which directory it changes to'));
+      else if (!inside(ctx.root, cwd)) verdict.deny(verdict.say('离开了任务目录', 'leaves the task directory'));
       continue;
     }
     classifyWords(words, cwd, ctx, verdict);
@@ -52,10 +54,11 @@ const PASSIVE = new Set('cd exit set wait ls cat head tail wc sort uniq cut tr n
  * 判断一条命令的退出码能否作为“通过”的证据。能则返回 undefined，否则返回原因。
  * `npm test | tail`、`npm test; echo done` 这类写法会用后一条命令的退出码掩盖前面的失败。
  */
-export function evidenceProblem(command: string): string | undefined {
+export function evidenceProblem(command: string, language: Language = 'zh'): string | undefined {
+  const say = sayIn(language);
   const { commands, operators, complex } = parseShell(command);
-  if (complex) return '包含无法可靠分析的 shell 语法';
-  if (operators.some(op => op !== '&&')) return '用管道、分号、换行或 || 连接了多条命令，退出码可能掩盖失败';
+  if (complex) return say('包含无法可靠分析的 shell 语法', 'contains shell syntax that cannot be analysed reliably');
+  if (operators.some(op => op !== '&&')) return say('用管道、分号、换行或 || 连接了多条命令，退出码可能掩盖失败', 'joins commands with a pipe, semicolon, newline or ||, so the exit code may hide a failure');
   const checks = commands.some(({ words }) => {
     const [head = '', ...args] = unwrap(words);
     const name = head.split('/').at(-1)!;
@@ -63,13 +66,15 @@ export function evidenceProblem(command: string): string | undefined {
     if (name === 'git') return args[0] === 'grep' || (args[0] === 'diff' && args.some(a => a === '--exit-code' || a === '--quiet'));
     return !(args.length === 1 && /^(--version|-v|-V|--help|-h|version|help)$/.test(args[0]!));
   });
-  return checks ? undefined : '只读取或打印了内容，没有检查任何结果';
+  return checks ? undefined : say('只读取或打印了内容，没有检查任何结果', 'only reads or prints content without checking anything');
 }
 
 class VerdictBuilder {
   private decision: CommandDecision = 'allow';
   private readonly reasons = new Set<string>();
   private needsNetwork = false;
+
+  constructor(readonly say: Say) {}
 
   confirm(reason: string): void {
     if (this.decision === 'allow') this.decision = 'confirm';
@@ -111,11 +116,11 @@ function classifyWords(input: string[], cwd: string | undefined, ctx: PolicyCont
   const list = unwrap(input);
   const [head, ...args] = list;
   if (head === undefined) return;
-  if (!isLiteral(head)) return v.confirm('命令名是动态生成的');
+  if (!isLiteral(head)) return v.confirm(v.say('命令名是动态生成的', 'the command name is generated dynamically'));
   const name = head.split('/').at(-1)!;
   if (head.includes('/')) checkRead(head, cwd, ctx, v);
 
-  if (PRIVILEGED.has(name)) return v.deny(`${name} 涉及提权或系统管理`);
+  if (PRIVILEGED.has(name)) return v.deny(v.say(`${name} 涉及提权或系统管理`, `${name} involves privileges or system administration`));
   // 无论最后如何分级，参数里的路径都要检查。
   if (WRITES.has(name) || DELETES.has(name)) {
     // 写入类命令的每个参数都可能是目标，包括 dd 的 of=路径。
@@ -136,38 +141,38 @@ function classifyWords(input: string[], cwd: string | undefined, ctx: PolicyCont
 
   const sub = args.find(a => !a.startsWith('-')) ?? args[0] ?? '';
   if (name === 'git') return classifyGit(args, v);
-  if (NETWORK.has(name)) return v.network(`${name} 需要联网`);
-  if (SYSTEM_PACKAGES.has(name)) return v.network(`${name} 会安装系统软件`);
-  if (DELETES.has(name)) return v.confirm('会删除文件');
-  if (name === 'npx' || name === 'pnpx' || name === 'bunx' || name === 'uvx') return v.network(`${name} 可能下载并运行软件包`);
+  if (NETWORK.has(name)) return v.network(v.say(`${name} 需要联网`, `${name} needs the network`));
+  if (SYSTEM_PACKAGES.has(name)) return v.network(v.say(`${name} 会安装系统软件`, `${name} installs system software`));
+  if (DELETES.has(name)) return v.confirm(v.say('会删除文件', 'deletes files'));
+  if (name === 'npx' || name === 'pnpx' || name === 'bunx' || name === 'uvx') return v.network(v.say(`${name} 可能下载并运行软件包`, `${name} may download and run packages`));
   if (name === 'bun' && (sub === 'test' || /\.[cm]?[jt]sx?$/.test(sub))) return;
   if (NODE_PACKAGE_MANAGERS.has(name)) {
     if (LOCAL_SCRIPTS.has(sub) || (sub === '' && args.length > 0)) return;
-    return v.network(`${name} ${sub || 'install'} 可能安装依赖或联网`.trim());
+    return v.network(v.say(`${name} ${sub || 'install'} 可能安装依赖或联网`, `${name} ${sub || 'install'} may install dependencies or use the network`));
   }
-  if (/^(pip|pip3|poetry|uv|pipenv|conda|gem|bundle|composer|corepack)$/.test(name)) return v.network(`${name} 可能安装依赖或联网`);
-  if (name === 'cargo') return /^(test|build|check|clippy|fmt|run|doc)$/.test(sub) ? undefined : v.network(`cargo ${sub} 可能联网`);
-  if (name === 'go') return /^(test|build|vet|fmt|run|list|version|env)$/.test(sub) ? undefined : v.network(`go ${sub} 可能联网`);
+  if (/^(pip|pip3|poetry|uv|pipenv|conda|gem|bundle|composer|corepack)$/.test(name)) return v.network(v.say(`${name} 可能安装依赖或联网`, `${name} may install dependencies or use the network`));
+  if (name === 'cargo') return /^(test|build|check|clippy|fmt|run|doc)$/.test(sub) ? undefined : v.network(v.say(`cargo ${sub} 可能联网`, `cargo ${sub} may use the network`));
+  if (name === 'go') return /^(test|build|vet|fmt|run|list|version|env)$/.test(sub) ? undefined : v.network(v.say(`go ${sub} 可能联网`, `go ${sub} may use the network`));
   if (name === 'find') {
-    return args.some(a => /^-(delete|exec|execdir|ok|okdir|fprint|fprintf|fls)/.test(a)) ? v.confirm('find 会执行命令或修改文件') : undefined;
+    return args.some(a => /^-(delete|exec|execdir|ok|okdir|fprint|fprintf|fls)/.test(a)) ? v.confirm(v.say('find 会执行命令或修改文件', 'find runs commands or changes files')) : undefined;
   }
   if (INTERPRETERS.has(name)) {
-    if (/^(python3?)$/.test(name) && args[0] === '-m' && /^(pip|ensurepip|venv)$/.test(args[1] ?? '')) return v.network('会安装 Python 软件包');
+    if (/^(python3?)$/.test(name) && args[0] === '-m' && /^(pip|ensurepip|venv)$/.test(args[1] ?? '')) return v.network(v.say('会安装 Python 软件包', 'installs Python packages'));
     const inline = args.length === 0 || args.some(a => /^(-e|-c|-p|-r|--eval|--print|-)$/.test(a) || /^-[pe]{2}$/.test(a));
-    return inline && !ctx.isolated ? v.confirm('没有系统隔离时，内联脚本需要确认') : undefined;
+    return inline && !ctx.isolated ? v.confirm(v.say('没有系统隔离时，内联脚本需要确认', 'inline scripts need approval without system isolation')) : undefined;
   }
   if (WRITES.has(name) || SAFE.has(name)) return;
   // 任务目录里的可执行文件，例如 ./gradlew 或 node_modules/.bin/xxx。
   if (head.includes('/') && ctx.isolated && cwd && inside(ctx.root, resolve(cwd, head))) return;
-  v.confirm(`不认识的命令：${name}`);
+  v.confirm(v.say(`不认识的命令：${name}`, `unknown command: ${name}`));
 }
 
 function classifyGit(args: string[], v: VerdictBuilder): void {
   const sub = args[0] ?? '';
-  if (sub.startsWith('-') && sub !== '--version') return v.deny('git 全局选项可能改变仓库位置或执行其他程序');
-  if (GIT_NETWORK.has(sub)) return v.deny('不允许同步远程仓库');
-  if (!READ_ONLY_GIT.has(sub)) return v.deny('提交和分支由程序管理，只能使用只读的 git 命令');
-  if (args.some(a => /^(--output|--ext-diff|--textconv|-O|--open-files-in-pager)/.test(a))) v.deny('这个 git 选项会写文件或执行其他程序');
+  if (sub.startsWith('-') && sub !== '--version') return v.deny(v.say('git 全局选项可能改变仓库位置或执行其他程序', 'global git options may change the repository or run other programs'));
+  if (GIT_NETWORK.has(sub)) return v.deny(v.say('不允许同步远程仓库', 'syncing with remotes is not allowed'));
+  if (!READ_ONLY_GIT.has(sub)) return v.deny(v.say('提交和分支由程序管理，只能使用只读的 git 命令', 'commits and branches are managed by the program; only read-only git commands are allowed'));
+  if (args.some(a => /^(--output|--ext-diff|--textconv|-O|--open-files-in-pager)/.test(a))) v.deny(v.say('这个 git 选项会写文件或执行其他程序', 'this git option writes files or runs other programs'));
 }
 
 /** 去掉前置的变量赋值和只是包一层的命令。 */
@@ -193,17 +198,17 @@ function pathLike(arg: string): string | undefined {
 
 function checkRead(path: string, cwd: string | undefined, ctx: PolicyContext, v: VerdictBuilder): void {
   if (path.startsWith('/usr/bin/') || path.startsWith('/bin/') || path === '/dev/null') return;
-  if (path.startsWith('~') || !cwd || !inside(ctx.root, resolve(cwd, path))) v.confirm(`会访问任务目录以外的路径：${path}`);
+  if (path.startsWith('~') || !cwd || !inside(ctx.root, resolve(cwd, path))) v.confirm(v.say(`会访问任务目录以外的路径：${path}`, `accesses a path outside the task directory: ${path}`));
 }
 
 function checkWrite(path: string, cwd: string | undefined, ctx: PolicyContext, v: VerdictBuilder): void {
   if (/^\/dev\/(null|stdout|stderr)$/.test(path)) return;
-  if (!isLiteral(path)) return v.confirm(`无法确定会写到哪里：${path}`);
-  if (path.startsWith('~') || (isAbsolute(path) && !inside(ctx.root, path))) return v.deny(`会修改任务目录以外的路径：${path}`);
-  if (!cwd) return v.confirm(`无法确定会写到哪里：${path}`);
+  if (!isLiteral(path)) return v.confirm(v.say(`无法确定会写到哪里：${path}`, `cannot tell where it writes: ${path}`));
+  if (path.startsWith('~') || (isAbsolute(path) && !inside(ctx.root, path))) return v.deny(v.say(`会修改任务目录以外的路径：${path}`, `modifies a path outside the task directory: ${path}`));
+  if (!cwd) return v.confirm(v.say(`无法确定会写到哪里：${path}`, `cannot tell where it writes: ${path}`));
   const target = resolve(cwd, path);
-  if (!inside(ctx.root, target)) return v.deny(`会修改任务目录以外的路径：${path}`);
-  if (relative(ctx.root, target).split('/').some(s => s.toLowerCase() === '.git')) v.deny('不允许修改 .git');
+  if (!inside(ctx.root, target)) return v.deny(v.say(`会修改任务目录以外的路径：${path}`, `modifies a path outside the task directory: ${path}`));
+  if (relative(ctx.root, target).split('/').some(s => s.toLowerCase() === '.git')) v.deny(v.say('不允许修改 .git', 'changing .git is not allowed'));
 }
 
 function inside(root: string, path: string): boolean {

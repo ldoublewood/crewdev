@@ -3,9 +3,9 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as p from '@clack/prompts';
-import { checkResponse, type ApprovalAnswer, type ApprovalRequest, type UserPrompt, type UserResponse } from '../engine/index.js';
+import { checkResponse, type ApprovalAnswer, type ApprovalRequest, type BudgetAnswer, type BudgetStatus, type UserPrompt, type UserResponse } from '../engine/index.js';
 import type { Messages } from './messages.js';
-import { clean } from './text.js';
+import { stripControls } from './text.js';
 
 /** 向用户提问。用户按 Ctrl+C 或 Esc 时返回 undefined，任务保持等待状态。 */
 export async function askUser(prompt: UserPrompt, m: Messages): Promise<UserResponse | undefined> {
@@ -13,7 +13,7 @@ export async function askUser(prompt: UserPrompt, m: Messages): Promise<UserResp
     p.log.step(m.questionsTitle);
     const answers: string[] = [];
     for (const question of prompt.questions) {
-      const answer = await p.text({ message: clean(question) });
+      const answer = await p.text({ message: stripControls(question) });
       if (p.isCancel(answer)) return undefined;
       answers.push(answer ?? '');
     }
@@ -52,7 +52,7 @@ export async function askUser(prompt: UserPrompt, m: Messages): Promise<UserResp
 /** 请用户同意一个操作。用户按 Ctrl+C 或 Esc 时返回 undefined。 */
 export async function askApproval(request: ApprovalRequest, m: Messages): Promise<ApprovalAnswer | undefined> {
   const lines = [request.command, '', `${m.approvalReason}：${request.reasons.join('；')}`, ...(request.network ? [m.approvalNetwork] : [])];
-  p.note(clean(lines.join('\n')), m.approvalTitle(m.roles[request.role]));
+  p.note(stripControls(lines.join('\n')), m.approvalTitle(m.roles[request.role]));
   const decision = await p.select({
     message: m.approvalQuestion,
     options: [
@@ -66,6 +66,27 @@ export async function askApproval(request: ApprovalRequest, m: Messages): Promis
   const feedback = await p.text({ message: m.approvalFeedback });
   if (p.isCancel(feedback)) return undefined;
   return { decision, feedback: feedback ?? '' };
+}
+
+/** 达到预算上限时询问用户。用户按 Ctrl+C 或 Esc 时返回 undefined。 */
+export async function askBudget({ limits, tokens, cost }: BudgetStatus, m: Messages): Promise<BudgetAnswer | undefined> {
+  const action = await p.select({
+    message: m.budgetQuestion,
+    options: [
+      { value: 'raise' as const, label: m.budgetRaise },
+      { value: 'stop' as const, label: m.budgetStop },
+    ],
+  });
+  if (p.isCancel(action)) return undefined;
+  if (action === 'stop') return { action };
+  // 只提高已经用完的那个上限。
+  const double = (limit: number | null, used: number | undefined) => (limit !== null && used !== undefined && used >= limit ? Math.max(limit, used) * 2 : limit);
+  return { action, limits: { maxCost: double(limits.maxCost, cost), maxTokens: double(limits.maxTokens, tokens) } };
+}
+
+export async function askClean(m: Messages): Promise<boolean> {
+  const answer = await p.confirm({ message: m.cleanQuestion, active: m.cleanYes, inactive: m.cleanNo, initialValue: false });
+  return answer === true;
 }
 
 function editJson(document: unknown): unknown {
@@ -100,5 +121,5 @@ function renderDocument(prompt: Exclude<UserPrompt, { kind: 'questions' }>, m: M
           ...list(m.tasks, prompt.document.tasks.map(t => `${t.id} ${t.title} [${t.criteria.join(', ')}]`)),
           ...list(m.risks, prompt.document.risks),
         ];
-  return lines.map(clean).join('\n');
+  return lines.map(stripControls).join('\n');
 }

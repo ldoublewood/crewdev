@@ -15,6 +15,8 @@ import { FILE_WRITE_TOOL_NAMES } from './role-tools.js';
 const MAX_FAILURES = 3;
 /** 一次工作最多调用模型的次数，防止原地打转。 */
 const MAX_STEPS = 60;
+/** 供应商建立连接后一直不返回内容时，按出错处理。 */
+const MODEL_TIMEOUT = { firstChunkMs: 180_000, stepMs: 900_000 };
 
 export interface Deliverable<T> {
   tool: string;
@@ -39,6 +41,10 @@ export interface RunRoleOptions<D extends Record<string, Deliverable<unknown>>> 
   /** 除提交工具之外的工具，例如执行命令。 */
   tools?: Record<string, ToolAction<any, any, any, any, any>>;
   signal: AbortSignal;
+  /** 每次调用模型之前执行，抛错则停止工作。 */
+  beforeModelCall: () => Promise<void>;
+  /** 替换角色默认的说明，供对比评测使用。 */
+  instructions?: string;
 }
 
 export type Delivered<D extends Record<string, Deliverable<unknown>>> = {
@@ -69,7 +75,7 @@ export async function runRole<D extends Record<string, Deliverable<unknown>>>(op
   const agent = new Agent({
     id: role,
     name: role,
-    instructions: instructionsFor(role, options.language),
+    instructions: options.instructions ?? instructionsFor(role, options.language),
     model: options.model,
     tools: { ...options.tools, ...submitTools },
     ...(options.workspace ? { workspace: options.workspace } : {}),
@@ -85,23 +91,45 @@ export async function runRole<D extends Record<string, Deliverable<unknown>>>(op
     if (failures < MAX_FAILURES) emit({ type: 'role_retry', role, attempt: failures, reason });
   };
 
+  /** 不能在 Mastra 的回调里抛错：它会当成模型错误重试并打印到终端。改为记下原因并中止这次运行。 */
+  let stopped: unknown;
+  const stop = new AbortController();
+
   emit({ type: 'role_started', role, model: options.modelName });
   while (!delivered && failures < MAX_FAILURES) {
     const failuresBefore = failures;
     const stream = await agent.stream(
       messages,
-      { maxSteps: MAX_STEPS, abortSignal: options.signal, stopWhen: () => delivered !== undefined || failures >= MAX_FAILURES },
+      {
+        maxSteps: MAX_STEPS,
+        abortSignal: AbortSignal.any([options.signal, stop.signal]),
+        modelSettings: { timeout: MODEL_TIMEOUT },
+        prepareStep: async () => {
+          try {
+            await options.beforeModelCall();
+          } catch (error) {
+            stopped = error;
+            stop.abort();
+          }
+          return undefined;
+        },
+        // 用量在这里记录，保证早于下一次预算检查。
+        onStepFinish: ({ usage }: { usage?: { inputTokens?: number; cachedInputTokens?: number; outputTokens?: number } }) => {
+          if (!usage?.inputTokens && !usage?.outputTokens) return;
+          options.recordUsage(role, {
+            inputTokens: usage.inputTokens ?? 0,
+            cachedInputTokens: usage.cachedInputTokens ?? 0,
+            outputTokens: usage.outputTokens ?? 0,
+          });
+        },
+        stopWhen: () => delivered !== undefined || failures >= MAX_FAILURES,
+      },
     );
     for await (const chunk of stream.fullStream) {
       if (chunk.type === 'error') {
-        throw new CrewError('ROLE_FAILED', `${role}: ${describeError(chunk.payload.error)}`);
-      } else if (chunk.type === 'step-finish') {
-        const usage = chunk.payload.output.usage;
-        options.recordUsage(role, {
-          inputTokens: usage.inputTokens ?? 0,
-          cachedInputTokens: usage.cachedInputTokens ?? 0,
-          outputTokens: usage.outputTokens ?? 0,
-        });
+        if (stopped) throw stopped;
+        options.signal.throwIfAborted();
+        throw new CrewError('MODEL_ERROR', `${options.modelName}: ${describeError(chunk.payload.error)}`);
       } else if (chunk.type === 'tool-result' && chunk.payload.toolName in submitTools) {
         // 校验不通过时，Mastra 不会执行工具，而是把错误作为结果返回给模型。
         const result = chunk.payload.result as { error?: boolean; message?: string } | undefined;
@@ -114,6 +142,7 @@ export async function runRole<D extends Record<string, Deliverable<unknown>>>(op
         fail(describeError(chunk.payload.error));
       }
     }
+    if (stopped) throw stopped;
     options.signal.throwIfAborted();
     if (delivered) break;
     if (failures === failuresBefore) fail('没有提交工作成果');
@@ -132,5 +161,9 @@ function user(content: string) {
 }
 
 function describeError(error: unknown): string {
-  return error instanceof Error ? error.message : typeof error === 'string' ? error : JSON.stringify(error);
+  if (typeof error === 'object' && error !== null && 'message' in error) {
+    const { statusCode, message } = error as { statusCode?: number; message: unknown };
+    return statusCode && statusCode >= 400 ? `HTTP ${statusCode} ${message}` : String(message);
+  }
+  return typeof error === 'string' ? error : JSON.stringify(error);
 }

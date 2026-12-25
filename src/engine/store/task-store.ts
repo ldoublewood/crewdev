@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { z } from 'zod';
+import type { BudgetLimits } from '../budget/budget-guard.js';
 import type { Role } from '../config/config.js';
 import type { Design, Requirements, Verification } from '../documents/schemas.js';
 import { CrewError } from '../errors.js';
@@ -14,6 +15,8 @@ const taskSchema = z.object({
   createdAt: z.string(),
   status: z.enum(['running', 'waiting', 'completed', 'rejected', 'failed']),
   error: z.string().optional(),
+  /** 工作目录已由用户清理，不能再继续。 */
+  cleaned: z.boolean().optional(),
 });
 export type TaskRecord = z.infer<typeof taskSchema>;
 
@@ -221,6 +224,19 @@ export class TaskStore {
   readReport(): string | undefined {
     const path = join(this.dir, 'report.md');
     return existsSync(path) ? readFileSync(path, 'utf8') : undefined;
+  }
+
+  readBudget(): { limits: BudgetLimits; warned: boolean } | undefined {
+    return this.readOptional('budget.json');
+  }
+
+  writeBudget(state: { limits: BudgetLimits; warned: boolean }): void {
+    this.writeJson('budget.json', state);
+  }
+
+  /** 删除占空间的工作目录和依赖缓存，保留文档、日志和报告。 */
+  removeWorkFiles(): void {
+    for (const name of ['worktree', 'home']) rmSync(join(this.dir, name), { recursive: true, force: true });
   }
 
   appendCommand(record: Omit<CommandRecord, 'id'>): CommandRecord {

@@ -3,6 +3,7 @@ import { dirname, join } from 'node:path';
 import { LocalSandbox, type WorkspaceFilesystem } from '@mastra/core/workspace';
 import type { ExecutionEnvironment, Isolation, RunOptions, RunResult } from './environment.js';
 import { GuardedFilesystem } from './guarded-filesystem.js';
+import { killLeftovers, TASK_MARKER } from './leftovers.js';
 
 export interface LocalEnvironmentOptions {
   root: string;
@@ -10,6 +11,8 @@ export interface LocalEnvironmentOptions {
   home: string;
   /** 隔离环境里额外可读的路径。 */
   readOnlyPaths: string[];
+  /** 任务目录，用来标记和清理本任务的子进程。 */
+  taskDir: string;
   /** 除 PATH、HOME、LANG 外，允许传给子进程的环境变量名。 */
   envNames: string[];
   isolation: 'auto' | 'off';
@@ -26,6 +29,7 @@ export class LocalEnvironment implements ExecutionEnvironment {
   ) {}
 
   static async open(options: LocalEnvironmentOptions): Promise<LocalEnvironment> {
+    killLeftovers(options.taskDir);
     mkdirSync(options.home, { recursive: true, mode: 0o700 });
     const detected = LocalSandbox.detectIsolation();
     if (options.isolation === 'auto' && detected.available && detected.backend !== 'none') {
@@ -39,7 +43,7 @@ export class LocalEnvironment implements ExecutionEnvironment {
   }
 
   private static async start(options: LocalEnvironmentOptions, isolation: Isolation): Promise<LocalEnvironment> {
-    const env: NodeJS.ProcessEnv = { PATH: process.env['PATH'], HOME: options.home, LANG: process.env['LANG'] ?? 'C.UTF-8', CI: '1' };
+    const env: NodeJS.ProcessEnv = { PATH: process.env['PATH'], HOME: options.home, LANG: process.env['LANG'] ?? 'C.UTF-8', CI: '1', [TASK_MARKER]: options.taskDir };
     for (const name of options.envNames) if (process.env[name] !== undefined) env[name] = process.env[name];
     const create = (allowNetwork: boolean) =>
       new LocalSandbox({

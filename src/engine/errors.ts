@@ -9,6 +9,8 @@ export type CrewErrorCode =
   | 'WORKTREE_MISSING'
   | 'APPROVAL_NOT_FOUND'
   | 'REPORT_NOT_READY'
+  | 'BUDGET_EXHAUSTED'
+  | 'MODEL_ERROR'
   | 'EMPTY_REQUEST'
   | 'TASK_NOT_FOUND'
   | 'TASK_LOCKED'

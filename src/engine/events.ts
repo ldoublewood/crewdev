@@ -1,5 +1,6 @@
 import type { Role } from './config/config.js';
 import type { ApprovalRequest } from './approvals.js';
+import type { BudgetStatus } from './budget/budget-guard.js';
 import type { Isolation } from './execution/environment.js';
 import type { UserPrompt } from './prompts.js';
 
@@ -32,6 +33,10 @@ export type EngineEventBody =
   | { type: 'rework_started'; round: number; maxRounds: number; criteria: string[] }
   | { type: 'recheck_started'; round: number }
   | { type: 'review_finished'; round: number; passed: number; failed: number; unverified: number }
+  /** 用量达到上限的 80%。 */
+  | { type: 'budget_warning'; status: BudgetStatus }
+  /** 达到上限，等待 answerBudget。 */
+  | { type: 'budget_exceeded'; requestId: string; status: BudgetStatus }
   | { type: 'approval_requested'; request: ApprovalRequest }
   | { type: 'command_started'; role: Role; command: string }
   | { type: 'command_finished'; role: Role; commandId: string; command: string; exitCode: number; durationMs: number }
@@ -39,7 +44,8 @@ export type EngineEventBody =
   | { type: 'document_saved'; name: DocumentName; path: string }
   | { type: 'waiting_for_user'; prompt: UserPrompt }
   | { type: 'task_resumed' }
-  | { type: 'task_interrupted' }
+  /** error 表示不是用户中断，而是模型接口出错；任务仍可继续。 */
+  | { type: 'task_interrupted'; error?: string }
   | { type: 'task_finished'; status: 'completed' | 'rejected' | 'failed'; error?: string; reportPath?: string };
 
 export type EngineEvent = { taskId: string; at: string } & EngineEventBody;

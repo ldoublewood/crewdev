@@ -159,10 +159,15 @@ export class Worktree {
     return (await this.git(['rev-list', '--reverse', `${this.record.base}..HEAD`])).split('\n').filter(Boolean);
   }
 
+  /** 移除工作目录，分支和提交保留。 */
+  async remove(repoRoot: string): Promise<void> {
+    await git(repoRoot, ['worktree', 'remove', '--force', this.path]);
+  }
+
   /** 任务被放弃且没有任何提交时，移除空的分支和目录。 */
   async removeIfUnused(repoRoot: string): Promise<void> {
     if ((await this.head()) !== this.record.base || (await this.isDirty())) return;
-    await git(repoRoot, ['worktree', 'remove', '--force', this.path]);
+    await this.remove(repoRoot);
     // 带上旧值：分支若已被别人移动就不会删除。
     await git(repoRoot, ['update-ref', '-d', `refs/heads/${this.record.branch}`, this.record.base]);
   }

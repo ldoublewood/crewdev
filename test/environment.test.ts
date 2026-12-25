@@ -12,7 +12,7 @@ async function open(isolation: 'auto' | 'off', envNames: string[] = []) {
   mkdirSync(root);
   writeFileSync(join(root, '.git'), 'gitdir: 原来的');
   writeFileSync(join(base, 'secret.txt'), 'secret');
-  const env = await LocalEnvironment.open({ root, home: join(base, 'home'), readOnlyPaths: [], envNames, isolation });
+  const env = await LocalEnvironment.open({ root, home: join(base, 'home'), readOnlyPaths: [], taskDir: base, envNames, isolation });
   onTestFinished(async () => {
     await env.close();
     rmSync(base, { recursive: true, force: true });

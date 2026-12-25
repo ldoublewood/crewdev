@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
-import { clean } from '../src/cli/text.js';
+import { stripControls } from '../src/cli/text.js';
 
 const src = join(import.meta.dirname, '..', 'src');
 const files = readdirSync(src, { recursive: true, encoding: 'utf8' })
@@ -27,5 +27,5 @@ it('不引用 Mastra 企业版代码', () => {
 });
 
 it('显示模型输出前去掉终端控制字符', () => {
-  expect(clean('a\u001b[2Jb\u001b]0;title\u0007c\rd\ne')).toBe('abcd\ne');
+  expect(stripControls('a\u001b[2Jb\u001b]0;title\u0007c\rd\ne')).toBe('abcd\ne');
 });

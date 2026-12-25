@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 import * as p from '@clack/prompts';
-import { CrewError, Engine, type ApprovalRequest, type CrewConfig, type EngineEvent, type TaskOutcome } from '../engine/index.js';
-import { askApproval, askUser } from './ask-user.js';
+import { CrewError, Engine, type ApprovalRequest, type BudgetStatus, type CrewConfig, type EngineEvent, type TaskOutcome } from '../engine/index.js';
+import { askApproval, askBudget, askClean, askUser } from './ask-user.js';
 import { messagesFor, type Messages } from './messages.js';
-import { clean } from './text.js';
+import { stripControls } from './text.js';
 
 async function main(args: string[]): Promise<number> {
   const [command, ...rest] = args;
@@ -21,6 +21,7 @@ async function main(args: string[]): Promise<number> {
     }
     m = messagesFor(engine.config().language);
     if (command === 'status' && rest.length === 0) return showStatus(engine, m);
+    if (command === 'clean' && rest.length === 1) return await clean(engine, rest[0]!, m);
     if (command === 'report' && rest.length === 1) {
       process.stdout.write(engine.report(rest[0]!));
       return 0;
@@ -33,7 +34,7 @@ async function main(args: string[]): Promise<number> {
     return 2;
   } catch (error) {
     if (error instanceof CrewError) {
-      console.error(clean(error.detail ? `${m.errors[error.code]}：${error.detail}` : m.errors[error.code]));
+      console.error(stripControls(error.detail ? `${m.errors[error.code]}：${error.detail}` : m.errors[error.code]));
     } else {
       console.error(m.unexpected, error);
     }
@@ -45,9 +46,12 @@ async function main(args: string[]): Promise<number> {
 async function drive(engine: Engine, m: Messages, begin: () => Promise<TaskOutcome>): Promise<number> {
   const config = engine.config();
   showModelNotices(config, m);
+  const unpriced = engine.unpricedModels();
+  if (config.budget.maxCost !== null && unpriced.length > 0) p.log.warn(m.noPrice(unpriced.join('、')));
   engine.subscribe(event => {
     showEvent(event, config, m);
     if (event.type === 'approval_requested') void answerApproval(engine, event.request, m);
+    if (event.type === 'budget_exceeded') void answerBudget(engine, event.requestId, event.status, m);
   });
   let stopping = false;
   process.on('SIGINT', () => {
@@ -73,10 +77,12 @@ async function drive(engine: Engine, m: Messages, begin: () => Promise<TaskOutco
   }
   switch (outcome.status) {
     case 'interrupted':
+      if (outcome.error) p.log.error(stripControls(m.modelError(outcome.error)));
       p.log.warn(m.paused(outcome.taskId));
+      if (outcome.error) return 1;
       return process.stdin.isTTY ? 130 : 3;
     case 'failed':
-      p.log.error(clean(m.failed(outcome.error)));
+      p.log.error(stripControls(m.failed(outcome.error)));
       if (outcome.reportPath) p.log.info(m.reportSaved(outcome.reportPath, outcome.taskId));
       return 1;
     case 'rejected':
@@ -102,6 +108,36 @@ function answerApproval(engine: Engine, request: ApprovalRequest, m: Messages): 
     else engine.interrupt();
   });
   return approvalQueue;
+}
+
+async function answerBudget(engine: Engine, requestId: string, status: BudgetStatus, m: Messages): Promise<void> {
+  if (!process.stdin.isTTY) {
+    p.log.warn(m.budgetNoTerminal);
+    return engine.interrupt();
+  }
+  const answer = await askBudget(status, m);
+  if (answer) engine.answerBudget(requestId, answer);
+  else engine.interrupt();
+}
+
+async function clean(engine: Engine, taskId: string, m: Messages): Promise<number> {
+  const plan = await engine.inspectWorkFiles(taskId);
+  p.log.warn(m.cleanPlan(plan.path));
+  if (plan.branch) p.log.info(m.cleanKeeps(plan.branch));
+  if (plan.unfinished) p.log.warn(m.cleanUnfinished);
+  if (plan.uncommitted) p.log.warn(m.cleanUncommitted);
+  if (!process.stdin.isTTY) {
+    p.log.warn(m.needsTerminal);
+    return 3;
+  }
+  if (!(await askClean(m))) {
+    p.log.info(m.cleanCancelled);
+    return 0;
+  }
+  const { backupRef } = await engine.clean(taskId);
+  if (backupRef) p.log.info(m.backup(backupRef));
+  p.log.success(m.cleaned);
+  return 0;
 }
 
 function showVerdict({ verdict, reason, reportPath, taskId }: Extract<TaskOutcome, { status: 'completed' }>, m: Messages): void {
@@ -137,13 +173,13 @@ function showEvent(event: EngineEvent, config: CrewConfig, m: Messages): void {
     case 'role_started':
       return p.log.step(m.working(m.roles[event.role], event.model));
     case 'role_retry':
-      return p.log.warn(clean(m.retry(m.roles[event.role], event.attempt, event.reason)));
+      return p.log.warn(stripControls(m.retry(m.roles[event.role], event.attempt, event.reason)));
     case 'step_started':
-      return p.log.step(clean(m.step(event.step, event.title, event.index, event.total)));
+      return p.log.step(stripControls(m.step(event.step, event.title, event.index, event.total)));
     case 'step_committed':
       return p.log.success(m.committed(event.step, event.commit));
     case 'file_changed':
-      return p.log.message(clean(m.fileChanged(event.path)));
+      return p.log.message(stripControls(m.fileChanged(event.path)));
     case 'changes_set_aside':
       return p.log.warn(`${m.setAside[event.reason]}：${event.ref}`);
     case 'rework_started':
@@ -152,12 +188,18 @@ function showEvent(event: EngineEvent, config: CrewConfig, m: Messages): void {
       return p.log.step(m.recheck);
     case 'review_finished':
       return p.log.info(m.reviewed(event.passed, event.failed, event.unverified));
+    case 'budget_warning':
+    case 'budget_exceeded': {
+      const { tokens, cost, limits } = event.status;
+      const max = limits.maxCost === null ? m.unlimited : formatCost(limits.maxCost, config, m);
+      return p.log.warn(`${event.type === 'budget_warning' ? m.budgetWarning : m.budgetExceeded}\n${m.spent(tokens, limits.maxTokens, formatCost(cost, config, m), max)}`);
+    }
     case 'command_started':
-      return p.log.message(clean(m.commandStarted(event.command)));
+      return p.log.message(stripControls(m.commandStarted(event.command)));
     case 'command_finished':
       return p.log.message(m.commandFinished(event.commandId, event.exitCode, (event.durationMs / 1000).toFixed(1)));
     case 'command_blocked':
-      return p.log.warn(clean(m.commandBlocked(event.command, event.reasons.join('；'))));
+      return p.log.warn(stripControls(m.commandBlocked(event.command, event.reasons.join('；'))));
     case 'document_saved':
       return p.log.message(m.saved(m.documents[event.name], event.path));
     case 'usage':
@@ -170,8 +212,10 @@ function showStatus(engine: Engine, m: Messages): number {
   const tasks = engine.listTasks();
   if (tasks.length === 0) console.log(m.noTasks);
   for (const task of tasks) {
-    console.log(`${task.id}  ${m.statuses[task.status]}  ${m.used(task.tokens, formatCost(task.cost, config, m))}  ${clean(task.request).slice(0, 60)}`);
-    if (task.error) console.log(`  ${clean(task.error)}`);
+    console.log(`${task.id}  ${m.statuses[task.status]}  ${m.used(task.tokens, formatCost(task.cost, config, m))}  ${stripControls(task.request).slice(0, 60)}`);
+    const details = [task.role && m.progress(m.roles[task.role], task.completedTasks, task.reworks), task.branch, task.cleaned && m.cleanedMark];
+    console.log(`  ${details.filter(Boolean).join('  ')}`);
+    if (task.error) console.log(`  ${stripControls(task.error)}`);
   }
   return 0;
 }

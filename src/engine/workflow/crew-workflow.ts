@@ -17,6 +17,8 @@ import type { DocumentName, EngineEventBody } from '../events.js';
 import { userResponseSchema, type GatePhase, type UserPrompt, type UserResponse } from '../prompts.js';
 import { runRole, type Deliverable, type RunRoleOptions } from '../roles/run-role.js';
 import type { CheckedCriterion, CompletedTask, GateState, TaskStore, VerificationRound } from '../store/task-store.js';
+import type { BudgetGuard } from '../budget/budget-guard.js';
+import { CrewError } from '../errors.js';
 import { costOf, type ModelUsage } from '../budget/pricing.js';
 import type { CommandRunner } from '../execution/command-runner.js';
 import type { ExecutionEnvironment } from '../execution/environment.js';
@@ -34,6 +36,10 @@ export interface WorkflowContext {
   /** 任务的工作目录和执行环境，第一次用到时才创建。 */
   workbench: () => Promise<Workbench>;
   signal: AbortSignal;
+  /** 遇到可以稍后重试的错误时调用：停下来并保留进度。 */
+  halt: (error: CrewError) => void;
+  /** 建立预算检查，参数返回当前累计用量。 */
+  createBudgetGuard: (spent: () => { tokens: number; cost: number | undefined }) => BudgetGuard;
   resolveModel: (role: Role, model: string) => MastraModelConfig;
   emit: (event: EngineEventBody) => void;
 }
@@ -60,6 +66,7 @@ const suspendSchema = z.object({ promptId: z.string() });
 export function createCrewWorkflow(ctx: WorkflowContext) {
   const { store } = ctx;
   let { tokens, cost: totalCost } = store.totals();
+  const budget = ctx.createBudgetGuard(() => ({ tokens, cost: totalCost }));
   const recordUsage = (role: Role, usage: ModelUsage) => {
     const { model } = ctx.config.roles[role];
     const cost = costOf(model, usage, ctx.config.pricing);
@@ -71,7 +78,7 @@ export function createCrewWorkflow(ctx: WorkflowContext) {
   const run = <D extends Record<string, Deliverable<unknown>>>(role: Role, input: unknown, deliverables: D, access: Pick<RunRoleOptions<D>, 'workspace' | 'tools'>) => {
     const modelName = ctx.config.roles[role].model;
     const model = ctx.resolveModel(role, modelName);
-    return runRole({ role, model, modelName, language: ctx.config.language, input, deliverables, emit: ctx.emit, recordUsage, signal: ctx.signal, ...access });
+    return runRole({ role, model, modelName, language: ctx.config.language, input, deliverables, emit: ctx.emit, recordUsage, signal: ctx.signal, beforeModelCall: () => budget.check(), ...access });
   };
   const save = (name: DocumentName, document: unknown) => {
     ctx.emit({ type: 'document_saved', name, path: store.writeDocument(name, document) });
@@ -123,6 +130,7 @@ export function createCrewWorkflow(ctx: WorkflowContext) {
       const result = await work();
       if (!ctx.signal.aborted) return result;
     } catch (error) {
+      if (error instanceof CrewError && error.code === 'MODEL_ERROR' && !ctx.signal.aborted) ctx.halt(error);
       if (!ctx.signal.aborted) throw error;
     }
     return new Promise<R>(() => {});
@@ -283,6 +291,7 @@ export function createCrewWorkflow(ctx: WorkflowContext) {
             claims: state.claims!,
             commands: store.readCommands(),
             round,
+            language: ctx.config.language,
             recheck: async original => {
               const record = await runner.recheck(original);
               const modifiedFiles = await worktree.trackedChanges();

@@ -31,6 +31,13 @@ export const configSchema = z.strictObject({
       env: z.array(z.string().regex(/^(?!.*(KEY|TOKEN|SECRET|PASSW|CREDENTIAL))\w+$/i, '不能把疑似密钥的变量传给命令')).default([]),
     })
     .prefault({}),
+  budget: z
+    .strictObject({
+      /** 每个任务的上限，null 表示不限。币种与 pricing.currency 相同。 */
+      maxCost: z.number().positive().nullable().default(null),
+      maxTokens: z.number().int().positive().nullable().default(2_000_000),
+    })
+    .prefault({}),
   pricing: z
     .strictObject({
       currency: z.string().default('USD'),
@@ -50,7 +57,11 @@ export type CrewConfig = z.infer<typeof configSchema>;
 /** 新配置只写最常改的部分，其余使用默认值。 */
 function defaultConfig(): z.input<typeof configSchema> {
   const role = () => ({ model: DEMO_MODEL });
-  return { language: 'zh', roles: { productManager: role(), architect: role(), engineer: role(), tester: role() } };
+  return {
+    language: 'zh',
+    roles: { productManager: role(), architect: role(), engineer: role(), tester: role() },
+    budget: { maxCost: null, maxTokens: 2_000_000 },
+  };
 }
 
 export function configPath(repoRoot: string): string {

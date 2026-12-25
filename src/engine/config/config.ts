@@ -14,8 +14,30 @@ const roleSchema = z.strictObject({
   model: z.string().regex(/^[^/\s]+\/\S+$/, '格式应为 供应商/模型'),
 });
 
+const price = z.number().nonnegative();
+
 export const configSchema = z.strictObject({
   language: z.enum(['zh', 'en']).default('zh'),
+  commands: z
+    .strictObject({
+      /** 跳过确认的命令前缀，例如 "npm ci"。不能解除禁止。 */
+      allow: z.array(z.string().trim().min(1)).default([]),
+      timeoutSeconds: z.number().int().min(1).max(3600).default(300),
+      /** auto：系统支持就开启隔离；off：关闭。 */
+      isolation: z.enum(['auto', 'off']).default('auto'),
+      /** 隔离环境里额外可读的绝对路径，例如装在主目录里的工具链。 */
+      readOnlyPaths: z.array(z.string().startsWith('/')).default([]),
+      /** 允许传给命令的环境变量名。像密钥的名字会被拒绝。 */
+      env: z.array(z.string().regex(/^(?!.*(KEY|TOKEN|SECRET|PASSW|CREDENTIAL))\w+$/i, '不能把疑似密钥的变量传给命令')).default([]),
+    })
+    .prefault({}),
+  pricing: z
+    .strictObject({
+      currency: z.string().default('USD'),
+      /** 每百万 token 的价格，键为“供应商/模型”。 */
+      models: z.record(z.string(), z.strictObject({ input: price, cachedInput: price.optional(), output: price })).default({}),
+    })
+    .prefault({}),
   roles: z.strictObject({
     productManager: roleSchema,
     architect: roleSchema,
@@ -25,7 +47,8 @@ export const configSchema = z.strictObject({
 });
 export type CrewConfig = z.infer<typeof configSchema>;
 
-export function defaultConfig(): CrewConfig {
+/** 新配置只写最常改的部分，其余使用默认值。 */
+function defaultConfig(): z.input<typeof configSchema> {
   const role = () => ({ model: DEMO_MODEL });
   return { language: 'zh', roles: { productManager: role(), architect: role(), engineer: role(), tester: role() } };
 }

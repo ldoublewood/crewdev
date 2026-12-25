@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { MastraLanguageModelV2Mock } from '@mastra/core/test-utils/llm-mock';
 import { onTestFinished } from 'vitest';
 import type { Role } from '../src/engine/config/config.js';
-import { Engine, type EngineEvent, type TaskOutcome } from '../src/engine/index.js';
+import { Engine, type ApprovalAnswer, type ApprovalRequest, type EngineEvent, type TaskOutcome } from '../src/engine/index.js';
 import { createDemoModel, toolCallStream } from '../src/engine/models/demo-model.js';
 
 export function git(cwd: string, ...args: string[]): string {
@@ -48,13 +48,34 @@ export async function openEngine(at: { repo: string; homeDir: string }, script: 
   });
   const events: EngineEvent[] = [];
   engine.subscribe(e => events.push(e));
-  return { engine, calls, events };
+  /** 自动回答确认请求；测试可以替换。 */
+  const approver = { answer: (_request: ApprovalRequest): ApprovalAnswer | undefined => ({ decision: 'deny' }) };
+  engine.subscribe(e => {
+    if (e.type !== 'approval_requested') return;
+    const answer = approver.answer(e.request);
+    if (answer) queueMicrotask(() => engine.answerApproval(e.request.approvalId, answer));
+  });
+  return { engine, calls, events, approver };
 }
 
 export function promptOf(outcome: TaskOutcome) {
   if (outcome.status !== 'waiting') throw new Error(`期望等待用户，实际是 ${JSON.stringify(outcome)}`);
   return outcome.prompt;
 }
+
+/** 跳过两个确认点，返回最终结果。 */
+export async function runToEnd(engine: Engine, request = '需求'): Promise<TaskOutcome> {
+  let outcome = await engine.start(request);
+  while (outcome.status === 'waiting') {
+    const { promptId, kind } = outcome.prompt;
+    outcome = await engine.respond(outcome.taskId, promptId, kind === 'questions' ? { action: 'answer', answers: [''] } : { action: 'approve' });
+  }
+  return outcome;
+}
+
+export const writeFile = (path: string, content: string) => ({ tool: 'mastra_workspace_write_file', input: { path, content, overwrite: true } });
+export const runCommand = (command: string) => ({ tool: 'run_command', input: { command } });
+export const submitTask = (summary = '完成') => ({ tool: 'submit_task', input: { summary } });
 
 export const goodRequirements = {
   goal: '目标',

@@ -2,11 +2,17 @@
 
 在终端里运行的多智能体软件团队。你用一句话描述需求，产品经理、架构师、工程师、测试员四个 agent 协作完成，最后交付一个 Git 分支和一份验收报告。
 
-> **当前进度：里程碑 2（最小闭环）。** 只有按固定脚本回答的模拟模型，用来体验流程。它**不会**修改代码、执行命令、创建分支或生成验收报告，也不联网、不花钱。
+> **当前进度：里程碑 3（真正干活）。** 工程师能在独立分支里改代码、执行命令，由程序提交。
+> 验收报告、返工循环和证据核对在里程碑 4 提供；在那之前，**测试员的结论没有经过程序核对，不能当作验收依据**。
 
 ## 安全提醒
 
 本工具直接在你的电脑上运行，**不是真正的沙箱**。请只在你信任的仓库中使用。
+
+- 任务在 `crewdev/<任务ID>` 分支和单独的目录里进行，不修改你的工作区和主分支，不合并、不推送。
+- 安装依赖、联网、删除文件要你同意；提权和修改任务目录以外的内容会被禁止。
+- Linux 上装有 bubblewrap 时自动开启系统隔离：默认断网，只能写任务目录。没有隔离时，按命令文字判断的规则可以被脚本绕过，运行时会警告。
+- 你同意联网的命令（如 `npm install`）会运行第三方代码，它能联网，也能读到仓库的 `.git` 目录。
 
 ## 安装
 
@@ -37,11 +43,38 @@ node /path/to/crewdev/out/dist/cli/main.js resume <任务ID>
 - 按 Ctrl+C 随时退出，之后用 `resume` 继续。
 - 配置在仓库的 `.crewdev/config.json`，`language` 可设为 `zh` 或 `en`。
 - 任务数据在 `~/.crewdev/`，可用环境变量 `CREWDEV_HOME` 换位置。
+- 中断时未完成的改动、测试员运行命令产生的改动，会存到 `refs/crewdev/backup/` 下，不会直接丢掉。
+
+### 使用真实模型
+
+默认是不花钱的模拟模型 `demo/scripted`，只写示例文件。要用真实模型，修改 `.crewdev/config.json`，四个角色可以各用各的：
+
+```json
+{
+  "language": "zh",
+  "roles": {
+    "productManager": { "model": "deepseek/deepseek-v4-flash" },
+    "architect": { "model": "deepseek/deepseek-v4-flash" },
+    "engineer": { "model": "deepseek/deepseek-v4-flash" },
+    "tester": { "model": "deepseek/deepseek-v4-flash" }
+  },
+  "pricing": {
+    "currency": "USD",
+    "models": { "deepseek/deepseek-v4-flash": { "input": 0.3, "cachedInput": 0.006, "output": 1.2 } }
+  }
+}
+```
+
+- 密钥只从环境变量读取（DeepSeek 是 `DEEPSEEK_API_KEY`），不要写进配置。
+- 价格是每百万 token 的单价，请以供应商官网为准；没填价格时费用显示「未知」。**目前还没有预算上限**，里程碑 5 提供。
+- `commands` 里可以设置：`allow`（跳过确认的命令前缀）、`timeoutSeconds`、`isolation`（`auto` 或 `off`）、`readOnlyPaths`（隔离环境里额外可读的路径）、`env`（允许传给命令的环境变量名）。
 
 ## 开发
 
 ```bash
 corepack pnpm typecheck && corepack pnpm test
 ```
+
+真实模型测试会产生费用，只能手动运行：`corepack pnpm build && node test-live/small-task.mjs --spend-money`。
 
 技术决策见 [docs/decisions.md](docs/decisions.md)。

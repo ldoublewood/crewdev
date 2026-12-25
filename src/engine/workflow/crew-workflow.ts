@@ -4,28 +4,46 @@ import { z } from 'zod';
 import type { CrewConfig, Role } from '../config/config.js';
 import {
   designSchemaFor,
-  implementationSchemaFor,
   MAX_QUESTIONS,
   questionsSchema,
   requirementsSchema,
+  taskResultSchema,
   verificationSchemaFor,
   type Design,
   type Requirements,
+  type TaskResult,
 } from '../documents/schemas.js';
 import type { DocumentName, EngineEventBody } from '../events.js';
 import { userResponseSchema, type GatePhase, type UserPrompt, type UserResponse } from '../prompts.js';
-import { runRole, type Deliverable } from '../roles/run-role.js';
-import type { GateState, TaskStore } from '../store/task-store.js';
+import { runRole, type Deliverable, type RunRoleOptions } from '../roles/run-role.js';
+import type { CompletedTask, GateState, TaskStore } from '../store/task-store.js';
+import { costOf, type ModelUsage } from '../budget/pricing.js';
+import type { CommandRunner } from '../execution/command-runner.js';
+import type { ExecutionEnvironment } from '../execution/environment.js';
+import { describeFiles } from '../git/repository.js';
+import type { Worktree } from '../git/worktree.js';
+import { createCommandTool, createDeleteTool, createRoleWorkspace } from '../roles/role-tools.js';
 
 export const WORKFLOW_ID = 'crew';
 
 export interface WorkflowContext {
   store: TaskStore;
   config: CrewConfig;
-  repository: string;
+  /** 任务的工作目录和执行环境，第一次用到时才创建。 */
+  workbench: () => Promise<Workbench>;
+  signal: AbortSignal;
   resolveModel: (role: Role, model: string) => MastraModelConfig;
   emit: (event: EngineEventBody) => void;
 }
+
+export interface Workbench {
+  worktree: Worktree;
+  env: ExecutionEnvironment;
+  runner: CommandRunner;
+}
+
+/** 交给测试员的代码差异上限，超出部分让它自己读文件。 */
+const MAX_DIFF_CHARS = 60_000;
 
 /** 步骤之间不传内容，交接文档一律从任务目录读取。 */
 const nothing = z.object({});
@@ -35,16 +53,19 @@ const suspendSchema = z.object({ promptId: z.string() });
 /** 流程顺序固定写在这里，任何 agent 都不能改变它。 */
 export function createCrewWorkflow(ctx: WorkflowContext) {
   const { store } = ctx;
-  let totalTokens = store.totalTokens();
-  const recordUsage = (role: Role, inputTokens: number, outputTokens: number) => {
-    totalTokens += inputTokens + outputTokens;
-    ctx.emit({ type: 'usage', role, inputTokens, outputTokens, totalTokens });
+  let { tokens, cost: totalCost } = store.totals();
+  const recordUsage = (role: Role, usage: ModelUsage) => {
+    const { model } = ctx.config.roles[role];
+    const cost = costOf(model, usage, ctx.config.pricing);
+    tokens += usage.inputTokens + usage.outputTokens;
+    totalCost = totalCost === undefined || cost === undefined ? undefined : totalCost + cost;
+    ctx.emit({ type: 'usage', role, model, ...usage, cost, totalTokens: tokens, totalCost });
   };
 
-  const run = <D extends Record<string, Deliverable<unknown>>>(role: Role, input: unknown, deliverables: D) => {
+  const run = <D extends Record<string, Deliverable<unknown>>>(role: Role, input: unknown, deliverables: D, access: Pick<RunRoleOptions<D>, 'workspace' | 'tools'>) => {
     const modelName = ctx.config.roles[role].model;
     const model = ctx.resolveModel(role, modelName);
-    return runRole({ role, model, modelName, language: ctx.config.language, input, deliverables, emit: ctx.emit, recordUsage });
+    return runRole({ role, model, modelName, language: ctx.config.language, input, deliverables, emit: ctx.emit, recordUsage, signal: ctx.signal, ...access });
   };
   const save = (name: DocumentName, document: unknown) => {
     ctx.emit({ type: 'document_saved', name, path: store.writeDocument(name, document) });
@@ -63,7 +84,7 @@ export function createCrewWorkflow(ctx: WorkflowContext) {
       outputSchema: nothing,
       resumeSchema,
       suspendSchema,
-      execute: async ({ resumeData, suspend, bail }) => {
+      execute: ({ resumeData, suspend, bail }) => interruptible(async () => {
         let gate = store.readGate(phase);
         if (resumeData && gate.pending?.promptId === resumeData.promptId) {
           const { pending } = gate;
@@ -84,19 +105,39 @@ export function createCrewWorkflow(ctx: WorkflowContext) {
           store.writeGate(phase, gate);
         }
         return suspend({ promptId: gate.pending!.promptId });
-      },
+      }),
     });
+
+  /**
+   * 用户中断时让步骤停在原地，既不成功也不失败。这样 Mastra 保存的状态仍是“运行中”，
+   * 恢复时就和进程崩溃一样，从这一步重新开始。
+   */
+  const interruptible = async <R>(work: () => Promise<R>): Promise<R> => {
+    try {
+      const result = await work();
+      if (!ctx.signal.aborted) return result;
+    } catch (error) {
+      if (!ctx.signal.aborted) throw error;
+    }
+    return new Promise<R>(() => {});
+  };
+  const readOnly = (env: ExecutionEnvironment) => ({ workspace: createRoleWorkspace(env, 'read') });
+  const setAside = async (worktree: Worktree, reason: 'interrupted' | 'tester') => {
+    const ref = await worktree.setAside();
+    if (ref) ctx.emit({ type: 'changes_set_aside', reason, ref });
+  };
 
   const requirements = gateStep('requirements', async (gate, promptId) => {
     const submit = { tool: 'submit_requirements', description: '提交需求文档', schema: requirementsSchema };
     const ask = { tool: 'ask_user', description: `向用户提问，最多 ${MAX_QUESTIONS} 个，只有一次机会`, schema: questionsSchema };
-    const input = { request: store.readTask().request, repository: ctx.repository, dialogue: gate.dialogue };
+    const { worktree, env } = await ctx.workbench();
+    const input = { request: store.readTask().request, repository: describeFiles(await worktree.files()), dialogue: gate.dialogue };
     // 整个任务只允许提问一轮，之后不再提供提问工具。
     if (gate.dialogue.length > 0) {
-      const { value } = await run('productManager', input, { document: submit });
+      const { value } = await run('productManager', input, { document: submit }, readOnly(env));
       return { promptId, kind: 'confirm-requirements', document: value };
     }
-    const result = await run('productManager', input, { document: submit, questions: ask });
+    const result = await run('productManager', input, { document: submit, questions: ask }, readOnly(env));
     return result.kind === 'questions'
       ? { promptId, kind: 'questions', questions: result.value.questions }
       : { promptId, kind: 'confirm-requirements', document: result.value };
@@ -104,10 +145,12 @@ export function createCrewWorkflow(ctx: WorkflowContext) {
 
   const design = gateStep('design', async (gate, promptId) => {
     const confirmed = readRequirements();
+    const { worktree, env } = await ctx.workbench();
     const { value } = await run(
       'architect',
-      { requirements: confirmed, repository: ctx.repository, dialogue: gate.dialogue },
+      { requirements: confirmed, repository: describeFiles(await worktree.files()), dialogue: gate.dialogue },
       { document: { tool: 'submit_design', description: '提交设计文档', schema: designSchemaFor(confirmed) } },
+      readOnly(env),
     );
     return { promptId, kind: 'confirm-design', document: value, requirements: confirmed };
   });
@@ -116,33 +159,81 @@ export function createCrewWorkflow(ctx: WorkflowContext) {
     id: 'implement',
     inputSchema: nothing,
     outputSchema: nothing,
-    execute: async () => {
-      const confirmed = readDesign();
-      const { value } = await run(
-        'engineer',
-        { requirements: readRequirements(), design: confirmed },
-        { document: { tool: 'submit_implementation', description: '提交实现说明', schema: implementationSchemaFor(confirmed) } },
-      );
-      save('implementation', value);
+    execute: () => interruptible(async () => {
+      const [confirmed, plan] = [readRequirements(), readDesign()];
+      const { worktree, env, runner } = await ctx.workbench();
+      ctx.emit({ type: 'environment_ready', isolation: env.isolation });
+      let completed = store.readCompletedTasks();
+      const record = (task: CompletedTask) => {
+        completed = [...completed, task];
+        store.writeCompletedTasks(completed);
+        ctx.emit({ type: 'step_committed', step: task.taskId, commit: task.commit });
+      };
+      // 上次被打断时留下的半成品：存成备份，再从最近的提交重做。
+      await setAside(worktree, 'interrupted');
+
+      for (const [index, task] of plan.tasks.entries()) {
+        if (completed.some(c => c.taskId === task.id)) continue;
+        const existing = await worktree.findTaskCommit(task.id);
+        if (existing) {
+          record({ taskId: task.id, summary: task.title, commit: existing });
+          continue;
+        }
+        ctx.emit({ type: 'step_started', step: task.id, title: task.title, index: index + 1, total: plan.tasks.length });
+        const { value } = await run(
+          'engineer',
+          {
+            requirements: confirmed,
+            design: plan,
+            currentTask: task,
+            completedTasks: completed.map(({ taskId, summary }) => ({ taskId, summary })),
+          },
+          {
+            document: {
+              tool: 'submit_task',
+              description: '当前任务完成后提交说明',
+              schema: taskResultSchema,
+              check: async (result: TaskResult) =>
+                result.noChangesNeeded || (await worktree.isDirty()) ? undefined : '没有任何文件改动。如果确实不需要改动，请设置 noChangesNeeded 并说明原因。',
+            },
+          },
+          {
+            workspace: createRoleWorkspace(env, 'write'),
+            tools: { run_command: createCommandTool('engineer', runner), delete_file: createDeleteTool('engineer', runner, env) },
+          },
+        );
+        const commit = (await worktree.isDirty()) ? await worktree.commitTask(task.id, task.title, value.summary) : undefined;
+        record({ taskId: task.id, summary: value.summary, commit });
+      }
+      save('implementation', { tasks: completed });
       return {};
-    },
+    }),
   });
 
   const verify = createStep({
     id: 'verify',
     inputSchema: nothing,
     outputSchema: nothing,
-    execute: async () => {
+    execute: () => interruptible(async () => {
       const confirmed = readRequirements();
-      // 故意不传工程师的实现说明，避免测试员受其自我评价影响。
+      const { worktree, env, runner } = await ctx.workbench();
+      await setAside(worktree, 'tester');
+      const diff = await worktree.diff();
+      // 故意不传工程师的说明和提交信息，避免测试员受其自我评价影响。
       const { value } = await run(
         'tester',
-        { requirements: confirmed, design: readDesign() },
+        {
+          requirements: confirmed,
+          design: readDesign(),
+          diff: diff.length > MAX_DIFF_CHARS ? `${diff.slice(0, MAX_DIFF_CHARS)}\n……差异过长，其余部分请直接阅读文件` : diff,
+        },
         { document: { tool: 'submit_verification', description: '提交验证结果', schema: verificationSchemaFor(confirmed) } },
+        { ...readOnly(env), tools: { run_command: createCommandTool('tester', runner) } },
       );
+      await setAside(worktree, 'tester');
       save('verification', value);
       return {};
-    },
+    }),
   });
 
   return createWorkflow({

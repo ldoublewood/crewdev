@@ -1,20 +1,27 @@
 import { Agent } from '@mastra/core/agent';
 import type { MastraModelConfig } from '@mastra/core/llm';
-import { createTool } from '@mastra/core/tools';
+import { noopLogger } from '@mastra/core/logger';
+import { createTool, type ToolAction } from '@mastra/core/tools';
+import type { Workspace } from '@mastra/core/workspace';
 import type { z } from 'zod';
 import type { CrewConfig, Role } from '../config/config.js';
 import { CrewError } from '../errors.js';
 import type { EngineEventBody } from '../events.js';
+import type { ModelUsage } from '../budget/pricing.js';
 import { instructionsFor } from './instructions.js';
+import { FILE_WRITE_TOOL_NAMES } from './role-tools.js';
 
 /** 不合格的交付最多重做 2 次，加上第一次共 3 次机会。 */
 const MAX_FAILURES = 3;
-const MAX_STEPS = 40;
+/** 一次工作最多调用模型的次数，防止原地打转。 */
+const MAX_STEPS = 60;
 
 export interface Deliverable<T> {
   tool: string;
   description: string;
   schema: z.ZodType<T>;
+  /** 格式之外的检查，返回问题说明。 */
+  check?(value: T): Promise<string | undefined>;
 }
 
 export interface RunRoleOptions<D extends Record<string, Deliverable<unknown>>> {
@@ -26,7 +33,12 @@ export interface RunRoleOptions<D extends Record<string, Deliverable<unknown>>> 
   /** 可以交付的内容。交付任意一种后，该角色的工作结束。 */
   deliverables: D;
   emit: (event: EngineEventBody) => void;
-  recordUsage: (role: Role, inputTokens: number, outputTokens: number) => void;
+  recordUsage: (role: Role, usage: ModelUsage) => void;
+  /** 文件工具；不传表示这个角色不接触文件。 */
+  workspace?: Workspace;
+  /** 除提交工具之外的工具，例如执行命令。 */
+  tools?: Record<string, ToolAction<any, any, any, any, any>>;
+  signal: AbortSignal;
 }
 
 export type Delivered<D extends Record<string, Deliverable<unknown>>> = {
@@ -37,7 +49,7 @@ export type Delivered<D extends Record<string, Deliverable<unknown>>> = {
 export async function runRole<D extends Record<string, Deliverable<unknown>>>(options: RunRoleOptions<D>): Promise<Delivered<D>> {
   const { role, emit, deliverables } = options;
   let delivered: Delivered<D> | undefined;
-  const tools = Object.fromEntries(
+  const submitTools = Object.fromEntries(
     Object.entries(deliverables).map(([kind, item]) => [
       item.tool,
       createTool({
@@ -45,6 +57,8 @@ export async function runRole<D extends Record<string, Deliverable<unknown>>>(op
         description: item.description,
         inputSchema: item.schema,
         execute: async value => {
+          const problem = await item.check?.(value);
+          if (problem) return { error: true, message: problem };
           // 只认第一份合格的交付，同一轮里的后续提交忽略。
           delivered ??= { kind, value } as Delivered<D>;
           return { accepted: true };
@@ -57,10 +71,12 @@ export async function runRole<D extends Record<string, Deliverable<unknown>>>(op
     name: role,
     instructions: instructionsFor(role, options.language),
     model: options.model,
-    tools,
+    tools: { ...options.tools, ...submitTools },
+    ...(options.workspace ? { workspace: options.workspace } : {}),
   });
+  agent.__setLogger(noopLogger);
 
-  const messages = [`本次工作的输入（JSON）：\n${JSON.stringify(options.input, null, 2)}`];
+  const messages: ModelMessages = [user(`本次工作的输入（JSON）：\n${JSON.stringify(options.input, null, 2)}`)];
   let failures = 0;
   let lastReason = '';
   const fail = (reason: string) => {
@@ -73,29 +89,46 @@ export async function runRole<D extends Record<string, Deliverable<unknown>>>(op
   while (!delivered && failures < MAX_FAILURES) {
     const failuresBefore = failures;
     const stream = await agent.stream(
-      messages.map(content => ({ role: 'user' as const, content })),
-      { maxSteps: MAX_STEPS, stopWhen: () => delivered !== undefined || failures >= MAX_FAILURES },
+      messages,
+      { maxSteps: MAX_STEPS, abortSignal: options.signal, stopWhen: () => delivered !== undefined || failures >= MAX_FAILURES },
     );
     for await (const chunk of stream.fullStream) {
       if (chunk.type === 'error') {
         throw new CrewError('ROLE_FAILED', `${role}: ${describeError(chunk.payload.error)}`);
       } else if (chunk.type === 'step-finish') {
         const usage = chunk.payload.output.usage;
-        options.recordUsage(role, usage.inputTokens ?? 0, usage.outputTokens ?? 0);
-      } else if (chunk.type === 'tool-result' && chunk.payload.toolName in tools) {
+        options.recordUsage(role, {
+          inputTokens: usage.inputTokens ?? 0,
+          cachedInputTokens: usage.cachedInputTokens ?? 0,
+          outputTokens: usage.outputTokens ?? 0,
+        });
+      } else if (chunk.type === 'tool-result' && chunk.payload.toolName in submitTools) {
         // 校验不通过时，Mastra 不会执行工具，而是把错误作为结果返回给模型。
         const result = chunk.payload.result as { error?: boolean; message?: string } | undefined;
         if (result?.error) fail(result.message ?? '格式不合格');
-      } else if (chunk.type === 'tool-error') {
+      } else if (chunk.type === 'tool-result' && FILE_WRITE_TOOL_NAMES.includes(chunk.payload.toolName)) {
+        const { path } = (chunk.payload.args ?? {}) as { path?: string };
+        if (path && !chunk.payload.isError) emit({ type: 'file_changed', role, path });
+      } else if (chunk.type === 'tool-error' && chunk.payload.toolName in submitTools) {
+        // 其他工具出错属于正常工作过程，模型会看到错误并自行调整。
         fail(describeError(chunk.payload.error));
       }
     }
-    if (!delivered && failures === failuresBefore) fail('没有提交文档');
-    if (!delivered) messages.push(`还没有收到合格的交付：${lastReason}\n请用提交工具重新提交。`);
+    options.signal.throwIfAborted();
+    if (delivered) break;
+    if (failures === failuresBefore) fail('没有提交工作成果');
+    // 带上已有的对话，让它接着做，而不是从头再来。
+    messages.push(...((await stream.response).messages as ModelMessages), user(`还没有收到合格的交付：${lastReason}\n请用提交工具重新提交。`));
   }
   if (!delivered) throw new CrewError('ROLE_FAILED', `${role}: ${lastReason}`);
   emit({ type: 'role_finished', role });
   return delivered;
+}
+
+type ModelMessages = Exclude<Parameters<Agent['stream']>[0], string | string[]> & unknown[];
+
+function user(content: string) {
+  return { role: 'user' as const, content };
 }
 
 function describeError(error: unknown): string {

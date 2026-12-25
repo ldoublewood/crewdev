@@ -1,14 +1,25 @@
 import { execFile } from 'node:child_process';
 import { realpathSync } from 'node:fs';
 import { promisify } from 'node:util';
+import { PRODUCT } from '../../product.js';
 import { CrewError } from '../errors.js';
 
 const run = promisify(execFile);
 const MAX_LISTED_FILES = 200;
 
-async function git(cwd: string, args: string[]): Promise<string> {
-  const { stdout } = await run('git', args, { cwd, maxBuffer: 64 * 1024 * 1024 });
-  return stdout;
+/**
+ * 程序自己执行的 git 都经过这里。关闭钩子和签名：钩子脚本可能就在任务目录里，
+ * 被 agent 改过之后会以用户的权限在隔离之外运行；签名则可能弹出密码框卡住流程。
+ */
+export async function git(cwd: string, args: string[], env: NodeJS.ProcessEnv = {}): Promise<string> {
+  const safe = ['-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgSign=false', '-c', 'core.fsmonitor=false', '-c', 'core.quotePath=false'];
+  try {
+    const { stdout } = await run('git', [...safe, ...args], { cwd, env: { ...process.env, ...env }, maxBuffer: 64 * 1024 * 1024 });
+    return stdout;
+  } catch (error) {
+    const { stderr, message } = error as { stderr?: string; message: string };
+    throw new CrewError('GIT_FAILED', `git ${args[0]}: ${stderr?.trim() || message}`);
+  }
 }
 
 export async function findRepoRoot(cwd: string): Promise<string> {
@@ -19,10 +30,15 @@ export async function findRepoRoot(cwd: string): Promise<string> {
   }
 }
 
-/** 给产品经理看的仓库概况：只列已跟踪的文件名，不含文件内容。 */
-export async function describeRepo(repoRoot: string): Promise<string> {
-  const files = (await git(repoRoot, ['ls-files', '-z'])).split('\0').filter(Boolean);
-  if (files.length === 0) return '（空仓库，还没有已跟踪的文件）';
+/** 没有提交的改动数量，不含本工具自己的配置目录。这些改动不会进入任务。 */
+export async function countUncommitted(repoRoot: string): Promise<number> {
+  const out = await git(repoRoot, ['status', '--porcelain', '--no-renames', '-z', '--', '.', `:(exclude)${PRODUCT.configDirName}`]);
+  return out.split('\0').filter(Boolean).length;
+}
+
+/** 给产品经理和架构师看的仓库概况：只列文件名，不含文件内容。 */
+export function describeFiles(files: string[]): string {
+  if (files.length === 0) return '（空仓库，还没有任何文件）';
   const rest = files.length - MAX_LISTED_FILES;
   return files.slice(0, MAX_LISTED_FILES).join('\n') + (rest > 0 ? `\n……另有 ${rest} 个文件` : '');
 }

@@ -7,4 +7,6 @@ export const PRODUCT = {
   homeDirName: '.crewdev',
   /** 覆盖数据目录位置的环境变量。 */
   homeEnvVar: 'CREWDEV_HOME',
+  /** 任务分支和备份引用的前缀。 */
+  branchPrefix: 'crewdev',
 } as const;

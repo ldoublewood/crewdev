@@ -54,16 +54,12 @@ const designShape = z.object({
 });
 export type Design = z.infer<typeof designShape>;
 
-const implementationShape = z.object({
-  tasks: z.array(z.object({ taskId: z.string(), summary: text.describe('做了什么、为什么') })),
+/** 工程师完成一个开发任务后的说明。 */
+export const taskResultSchema = z.object({
+  summary: text.describe('做了什么、为什么'),
+  noChangesNeeded: z.boolean().default(false).describe('确认这个任务不需要改动任何文件时才设为 true'),
 });
-export type Implementation = z.infer<typeof implementationShape>;
-
-export function implementationSchemaFor(design: Design) {
-  return implementationShape.superRefine((doc, ctx) => {
-    requireSameIds(doc.tasks.map(t => t.taskId), design.tasks.map(t => t.id), 'tasks', ctx);
-  });
-}
+export type TaskResult = z.infer<typeof taskResultSchema>;
 
 const verificationShape = z.object({
   results: z.array(

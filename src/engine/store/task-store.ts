@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { z } from 'zod';
+import type { Role } from '../config/config.js';
 import type { Design, Requirements } from '../documents/schemas.js';
 import { CrewError } from '../errors.js';
 import type { DocumentName, EngineEvent } from '../events.js';
@@ -26,6 +27,40 @@ export interface GateState {
   dialogue: DialogueEntry[];
   pending?: UserPrompt;
   decision?: 'approved' | 'rejected';
+}
+
+/** 任务的 Git 工作目录。 */
+export interface WorktreeRecord {
+  branch: string;
+  /** 任务开始时的提交，差异都相对它计算。 */
+  base: string;
+  /** worktree 自己的 git 目录和仓库共用的 git 目录。记下来是为了不依赖可能被改动的 .git 文件。 */
+  gitDir: string;
+  commonDir: string;
+}
+
+/** 已完成的开发任务。commit 为空表示确认过不需要改动。 */
+export interface CompletedTask {
+  taskId: string;
+  summary: string;
+  commit?: string;
+}
+
+/** 一条执行日志，由程序写入，模型无法修改。 */
+export interface CommandRecord {
+  id: string;
+  role: Role;
+  command: string;
+  /** executed：执行了；denied：规则禁止；rejected：用户没同意。 */
+  outcome: 'executed' | 'denied' | 'rejected';
+  reasons: string[];
+  startedAt: string;
+  commit: string;
+  exitCode?: number;
+  timedOut?: boolean;
+  durationMs?: number;
+  stdout?: string;
+  stderr?: string;
 }
 
 const TASK_ID = /^\d{8}-[0-9a-f]{6}$/;
@@ -82,8 +117,7 @@ export class TaskStore {
   }
 
   readGate(phase: GatePhase): GateState {
-    const file = `gate-${phase}.json`;
-    return existsSync(join(this.dir, file)) ? (this.readJson(file) as GateState) : { dialogue: [] };
+    return this.readOptional<GateState>(`gate-${phase}.json`) ?? { dialogue: [] };
   }
 
   writeGate(phase: GatePhase, state: GateState): void {
@@ -106,26 +140,61 @@ export class TaskStore {
   }
 
   appendEvent(event: EngineEvent): void {
-    appendFileSync(join(this.dir, 'events.jsonl'), JSON.stringify(event) + '\n');
+    this.appendLine('events.jsonl', event);
   }
 
   readEvents(): EngineEvent[] {
-    const path = join(this.dir, 'events.jsonl');
-    if (!existsSync(path)) return [];
-    return readFileSync(path, 'utf8')
-      .split('\n')
-      .flatMap(line => {
-        // 强制结束进程可能留下写了一半的行，跳过即可。
-        try {
-          return [JSON.parse(line) as EngineEvent];
-        } catch {
-          return [];
-        }
-      });
+    return this.readLines<EngineEvent>('events.jsonl');
   }
 
-  totalTokens(): number {
-    return this.readEvents().reduce((sum, e) => (e.type === 'usage' ? sum + e.inputTokens + e.outputTokens : sum), 0);
+  get worktreePath(): string {
+    return join(this.dir, 'worktree');
+  }
+
+  readWorktree(): WorktreeRecord | undefined {
+    return this.readOptional<WorktreeRecord>('worktree.json');
+  }
+
+  writeWorktree(record: WorktreeRecord): void {
+    this.writeJson('worktree.json', record);
+  }
+
+  readCompletedTasks(): CompletedTask[] {
+    return this.readOptional<CompletedTask[]>('completed-tasks.json') ?? [];
+  }
+
+  writeCompletedTasks(tasks: CompletedTask[]): void {
+    this.writeJson('completed-tasks.json', tasks);
+  }
+
+  appendCommand(record: Omit<CommandRecord, 'id'>): CommandRecord {
+    const full = { id: `cmd-${String(this.readCommands().length + 1).padStart(3, '0')}`, ...record };
+    this.appendLine('commands.jsonl', full);
+    return full;
+  }
+
+  readCommands(): CommandRecord[] {
+    return this.readLines<CommandRecord>('commands.jsonl');
+  }
+
+  isApproved(command: string): boolean {
+    return (this.readOptional<string[]>('approvals.json') ?? []).includes(command);
+  }
+
+  rememberApproval(command: string): void {
+    this.writeJson('approvals.json', [...(this.readOptional<string[]>('approvals.json') ?? []), command]);
+  }
+
+  /** 到目前为止的累计用量。只要有一次调用没有价格，总费用就是未知。 */
+  totals(): { tokens: number; cost: number | undefined } {
+    let tokens = 0;
+    let cost: number | undefined = 0;
+    for (const e of this.readEvents()) {
+      if (e.type !== 'usage') continue;
+      tokens += e.inputTokens + e.outputTokens;
+      cost = cost === undefined || e.cost === undefined ? undefined : cost + e.cost;
+    }
+    return { tokens, cost };
   }
 
   /** 是否有活着的进程正在处理这个任务。 */
@@ -150,6 +219,32 @@ export class TaskStore {
       }
     }
     throw new CrewError('TASK_LOCKED', this.id);
+  }
+
+  private appendLine(file: string, value: unknown): void {
+    const path = join(this.dir, file);
+    // 上次可能只写了半行就被强杀，先补一个换行，避免新内容接在残行后面一起作废。
+    const broken = existsSync(path) && !readFileSync(path, 'utf8').endsWith('\n');
+    appendFileSync(path, `${broken ? '\n' : ''}${JSON.stringify(value)}\n`);
+  }
+
+  private readLines<T>(file: string): T[] {
+    const path = join(this.dir, file);
+    if (!existsSync(path)) return [];
+    return readFileSync(path, 'utf8')
+      .split('\n')
+      .flatMap(line => {
+        // 强制结束进程可能留下写了一半的行，跳过即可。
+        try {
+          return [JSON.parse(line) as T];
+        } catch {
+          return [];
+        }
+      });
+  }
+
+  private readOptional<T>(file: string): T | undefined {
+    return existsSync(join(this.dir, file)) ? (this.readJson(file) as T) : undefined;
   }
 
   private readJson(file: string): unknown {

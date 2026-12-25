@@ -8,6 +8,7 @@ interface DemoInput {
   requirements: Requirements;
   design: Design;
   dialogue: DialogueEntry[];
+  currentTask: Design['tasks'][number];
 }
 
 interface ToolCall {
@@ -24,10 +25,14 @@ export function createDemoModel(role: Role, delayMs = 400) {
       await new Promise(resolve => setTimeout(resolve, delayMs));
       const text = prompt.flatMap(m => (m.role === 'user' ? m.content.flatMap(p => (p.type === 'text' ? [p.text] : [])) : []))[0] ?? '';
       const input = JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)) as DemoInput;
-      return toolCallStream(SCRIPTS[role](input));
+      // 已经有几条工具结果，就说明脚本进行到第几步。
+      const step = prompt.filter(m => m.role === 'tool').length;
+      return toolCallStream(SCRIPTS[role](input, step));
     },
   });
 }
+
+let callCount = 0;
 
 /** 生成“调用一次工具”的模型输出流，测试也用它编写脚本。 */
 export function toolCallStream({ tool, input }: ToolCall) {
@@ -35,7 +40,7 @@ export function toolCallStream({ tool, input }: ToolCall) {
     stream: simulateReadableStream({
       chunks: [
         { type: 'stream-start' as const, warnings: [] },
-        { type: 'tool-call' as const, toolCallId: `demo-${tool}`, toolName: tool, input: JSON.stringify(input) },
+        { type: 'tool-call' as const, toolCallId: `demo-${++callCount}`, toolName: tool, input: JSON.stringify(input) },
         {
           type: 'finish' as const,
           finishReason: 'tool-calls' as const,
@@ -46,7 +51,7 @@ export function toolCallStream({ tool, input }: ToolCall) {
   };
 }
 
-const SCRIPTS: Record<Role, (input: DemoInput) => ToolCall> = {
+const SCRIPTS: Record<Role, (input: DemoInput, step: number) => ToolCall> = {
   productManager: ({ request, dialogue }) => {
     if (dialogue.length === 0) return { tool: 'ask_user', input: { questions: ['[模拟] 这个需求有没有必须兼容的旧行为？'] } };
     const notes = dialogue.flatMap(d =>
@@ -69,7 +74,7 @@ const SCRIPTS: Record<Role, (input: DemoInput) => ToolCall> = {
     tool: 'submit_design',
     input: {
       approach: ['[模拟] 在现有结构上做最小改动', ...dialogue.flatMap(d => (d.kind === 'revision' ? [`按意见修改：${d.feedback}`] : []))].join('；'),
-      files: [{ path: 'src/example.ts', change: 'create', reason: '[模拟] 放置新功能' }],
+      files: [{ path: 'crew-demo/T-1.txt', change: 'create', reason: '[模拟] 放置新功能' }],
       tasks: [
         {
           id: 'T-1',
@@ -81,10 +86,12 @@ const SCRIPTS: Record<Role, (input: DemoInput) => ToolCall> = {
       risks: ['[模拟] 这是模拟模型生成的内容，不代表真实分析'],
     },
   }),
-  engineer: ({ design }) => ({
-    tool: 'submit_implementation',
-    input: { tasks: design.tasks.map(t => ({ taskId: t.id, summary: '[模拟] 没有修改任何代码' })) },
-  }),
+  engineer: ({ currentTask }, step) => {
+    const path = `crew-demo/${currentTask.id}.txt`;
+    if (step === 0) return { tool: 'mastra_workspace_write_file', input: { path, content: `${currentTask.title}\n`, overwrite: true } };
+    if (step === 1) return { tool: 'run_command', input: { command: `cat ${path}` } };
+    return { tool: 'submit_task', input: { summary: '[模拟] 只写了一个示例文件，没有实现需求' } };
+  },
   tester: ({ requirements }) => ({
     tool: 'submit_verification',
     input: {
@@ -92,7 +99,7 @@ const SCRIPTS: Record<Role, (input: DemoInput) => ToolCall> = {
         criterionId: c.id,
         status: 'unverified',
         evidence: [],
-        notes: '[模拟] 没有执行任何命令',
+        notes: '[模拟] 没有真正验证',
       })),
     },
   }),

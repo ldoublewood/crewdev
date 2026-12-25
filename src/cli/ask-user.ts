@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as p from '@clack/prompts';
-import { checkResponse, type UserPrompt, type UserResponse } from '../engine/index.js';
+import { checkResponse, type ApprovalAnswer, type ApprovalRequest, type UserPrompt, type UserResponse } from '../engine/index.js';
 import type { Messages } from './messages.js';
 import { clean } from './text.js';
 
@@ -47,6 +47,25 @@ export async function askUser(prompt: UserPrompt, m: Messages): Promise<UserResp
       p.log.error(m.editorFailed((error as Error).message));
     }
   }
+}
+
+/** 请用户同意一个操作。用户按 Ctrl+C 或 Esc 时返回 undefined。 */
+export async function askApproval(request: ApprovalRequest, m: Messages): Promise<ApprovalAnswer | undefined> {
+  const lines = [request.command, '', `${m.approvalReason}：${request.reasons.join('；')}`, ...(request.network ? [m.approvalNetwork] : [])];
+  p.note(clean(lines.join('\n')), m.approvalTitle(m.roles[request.role]));
+  const decision = await p.select({
+    message: m.approvalQuestion,
+    options: [
+      { value: 'once' as const, label: m.approvalOnce },
+      { value: 'always' as const, label: m.approvalAlways },
+      { value: 'deny' as const, label: m.approvalDeny },
+    ],
+  });
+  if (p.isCancel(decision)) return undefined;
+  if (decision !== 'deny') return { decision };
+  const feedback = await p.text({ message: m.approvalFeedback });
+  if (p.isCancel(feedback)) return undefined;
+  return { decision, feedback: feedback ?? '' };
 }
 
 function editJson(document: unknown): unknown {

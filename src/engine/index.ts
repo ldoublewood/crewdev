@@ -1,18 +1,25 @@
+import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { Mastra } from '@mastra/core/mastra';
 import type { MastraModelConfig } from '@mastra/core/llm';
 import { LibSQLStore } from '@mastra/libsql';
 import { PRODUCT } from '../product.js';
-import { DEMO_MODEL, readConfig, ROLES, writeDefaultConfig, type CrewConfig, type Role } from './config/config.js';
+import type { ApprovalAnswer, ApprovalRequest } from './approvals.js';
+import { readConfig, ROLES, writeDefaultConfig, type CrewConfig, type Role } from './config/config.js';
 import { CrewError } from './errors.js';
 import type { EngineEventBody, EngineListener } from './events.js';
-import { describeRepo, findRepoRoot } from './git/repository.js';
-import { createDemoModel } from './models/demo-model.js';
+import { CommandRunner } from './execution/command-runner.js';
+import { LocalEnvironment } from './execution/local-environment.js';
+import { countUncommitted, findRepoRoot } from './git/repository.js';
+import { Worktree } from './git/worktree.js';
+import { createRedactor, resolveModel as resolveConfiguredModel } from './models/resolve-model.js';
 import { checkResponse, type UserPrompt, type UserResponse } from './prompts.js';
 import { RepoStore, type TaskRecord, type TaskStore } from './store/task-store.js';
-import { createCrewWorkflow, WORKFLOW_ID } from './workflow/crew-workflow.js';
+import { createCrewWorkflow, WORKFLOW_ID, type Workbench } from './workflow/crew-workflow.js';
 
+export type { ApprovalAnswer, ApprovalRequest } from './approvals.js';
 export type { CrewConfig, Role } from './config/config.js';
 export { CrewError, type CrewErrorCode } from './errors.js';
 export type { DocumentName, EngineEvent, EngineListener } from './events.js';
@@ -29,7 +36,9 @@ export interface EngineOptions {
 
 export type TaskOutcome =
   | { taskId: string; status: 'waiting'; prompt: UserPrompt }
-  | { taskId: string; status: 'completed' | 'rejected' }
+  /** 用户中断，进度已保存，可以 resume。 */
+  | { taskId: string; status: 'interrupted' | 'rejected' }
+  | { taskId: string; status: 'completed'; branch: string; commits: number }
   | { taskId: string; status: 'failed'; error: string };
 
 export interface TaskInfo {
@@ -40,11 +49,16 @@ export interface TaskInfo {
   status: TaskRecord['status'] | 'interrupted';
   error?: string;
   tokens: number;
+  /** 有调用没有价格时为 undefined。 */
+  cost: number | undefined;
+  branch?: string;
   dir: string;
 }
 
 export class Engine {
   private readonly listeners = new Set<EngineListener>();
+  private readonly approvals = new Map<string, (answer: ApprovalAnswer) => void>();
+  private readonly running = new Set<AbortController>();
 
   private constructor(
     readonly repoRoot: string,
@@ -57,7 +71,7 @@ export class Engine {
     process.env['MASTRA_TELEMETRY_DISABLED'] = '1';
     const repoRoot = await findRepoRoot(options.cwd);
     const homeDir = options.homeDir ?? process.env[PRODUCT.homeEnvVar] ?? join(homedir(), PRODUCT.homeDirName);
-    return new Engine(repoRoot, new RepoStore(homeDir, repoRoot), options.resolveModel ?? resolveBuiltinModel);
+    return new Engine(repoRoot, new RepoStore(homeDir, repoRoot), options.resolveModel ?? resolveConfiguredModel);
   }
 
   /** 订阅事件流，返回取消订阅的函数。 */
@@ -97,13 +111,26 @@ export class Engine {
     return this.advance(store);
   }
 
+  /** 回答 approval_requested 事件。引擎在收到回答之前不会执行对应的操作。 */
+  answerApproval(approvalId: string, answer: ApprovalAnswer): void {
+    const settle = this.approvals.get(approvalId);
+    if (!settle) throw new CrewError('APPROVAL_NOT_FOUND', approvalId);
+    this.approvals.delete(approvalId);
+    settle(answer);
+  }
+
+  /** 安全停下：中止模型调用、结束正在运行的命令并保存进度。正在等待的调用会返回 interrupted。 */
+  interrupt(): void {
+    for (const controller of this.running) controller.abort();
+  }
+
   listTasks(): TaskInfo[] {
     return this.tasks
       .list()
       .map(store => {
         const task = store.readTask();
         const status: TaskInfo['status'] = task.status === 'running' && !store.isLocked() ? 'interrupted' : task.status;
-        return { ...task, status, tokens: store.totalTokens(), dir: store.dir };
+        return { ...task, status, ...store.totals(), branch: store.readWorktree()?.branch, dir: store.dir };
       })
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   }
@@ -113,6 +140,9 @@ export class Engine {
     const config = this.checkedConfig();
     const unlock = store.lock();
     let storage: LibSQLStore | undefined;
+    let closeWorkbench: (() => Promise<void>) | undefined;
+    const controller = new AbortController();
+    this.running.add(controller);
     try {
       if (answer) {
         const pending = store.pendingPrompt();
@@ -121,33 +151,103 @@ export class Engine {
         if (problem) throw new CrewError('INVALID_RESPONSE', problem);
       }
       const emit = this.emitter(store);
-      const crew = createCrewWorkflow({ store, config, repository: await describeRepo(this.repoRoot), resolveModel: this.resolveModel, emit });
+      const { workbench, close } = this.prepareWorkbench(store, config, controller.signal, emit);
+      closeWorkbench = close;
+      const crew = createCrewWorkflow({ store, config, workbench, signal: controller.signal, resolveModel: this.resolveModel, emit });
       storage = new LibSQLStore({ id: `task-${store.id}`, url: store.databaseUrl });
       const workflow = new Mastra({ workflows: { [WORKFLOW_ID]: crew }, storage, logger: false }).getWorkflow(WORKFLOW_ID);
       const saved = await workflow.getWorkflowRunById(store.id);
       const run = await workflow.createRun({ runId: store.id });
 
+      const interrupted = new Promise<{ status: 'interrupted' }>(done => {
+        controller.signal.addEventListener('abort', () => done({ status: 'interrupted' }), { once: true });
+      });
       let result: { status: string; error?: unknown };
       if (!saved) {
-        result = await run.start({ inputData: {} });
+        result = await Promise.race([interrupted, run.start({ inputData: {} })]);
       } else if (saved.status === 'suspended') {
-        if (!answer) return this.settle(store, 'suspended');
+        if (!answer) return await this.settle(store, 'suspended');
         store.writeTask({ ...store.readTask(), status: 'running' });
-        result = await run.resume({ resumeData: answer });
+        result = await Promise.race([interrupted, run.resume({ resumeData: answer })]);
       } else if (saved.status === 'success' || saved.status === 'failed') {
         // 流程已经结束，只是进程在更新任务状态之前退出了。
         result = saved;
       } else {
-        result = await run.restart();
+        result = await Promise.race([interrupted, run.restart()]);
       }
-      return this.settle(store, result.status, result.error);
+      if (result.status === 'interrupted') {
+        emit({ type: 'task_interrupted' });
+        return { taskId: store.id, status: 'interrupted' };
+      }
+      return await this.settle(store, result.status, result.error);
     } finally {
+      this.running.delete(controller);
+      await closeWorkbench?.();
       await storage?.close();
       unlock();
     }
   }
 
-  private settle(store: TaskStore, workflowStatus: string, error?: unknown): TaskOutcome {
+  /** 工作目录和执行环境在第一次用到时才创建，并在这次推进结束时关闭。 */
+  private prepareWorkbench(store: TaskStore, config: CrewConfig, signal: AbortSignal, emit: (body: EngineEventBody) => void) {
+    let opened: Promise<Workbench> | undefined;
+    const open = async (): Promise<Workbench> => {
+      const isNew = !store.readWorktree();
+      const worktree = await Worktree.open(this.repoRoot, store);
+      if (isNew) {
+        const uncommittedFiles = await countUncommitted(this.repoRoot);
+        emit({ type: 'worktree_ready', branch: worktree.record.branch, path: worktree.path, uncommittedFiles });
+      }
+      const { allow, timeoutSeconds, isolation, readOnlyPaths, env: envNames } = config.commands;
+      const env = await LocalEnvironment.open({
+        root: worktree.path,
+        home: join(store.dir, 'home'),
+        // 只读的 git 命令要用到仓库的 .git 目录。
+        readOnlyPaths: [worktree.record.commonDir, ...readOnlyPaths],
+        envNames,
+        isolation,
+      });
+      const runner = new CommandRunner({
+        env,
+        store,
+        allowPrefixes: allow,
+        timeoutMs: timeoutSeconds * 1000,
+        signal,
+        currentCommit: () => worktree.head(),
+        requestApproval: request => this.requestApproval(request, signal, emit),
+        emit,
+        redact: createRedactor(),
+      });
+      return { worktree, env, runner };
+    };
+    return {
+      workbench: () => (opened ??= open()),
+      close: async () => {
+        // 创建失败时错误已经由流程报告过，这里不用再抛一次。
+        const bench = await opened?.catch(() => undefined);
+        await bench?.env.close();
+      },
+    };
+  }
+
+  private requestApproval(request: Omit<ApprovalRequest, 'approvalId'>, signal: AbortSignal, emit: (body: EngineEventBody) => void): Promise<ApprovalAnswer> {
+    const approvalId = randomUUID();
+    return new Promise((resolve, reject) => {
+      signal.throwIfAborted();
+      const onAbort = () => {
+        this.approvals.delete(approvalId);
+        reject(signal.reason);
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+      this.approvals.set(approvalId, answer => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(answer);
+      });
+      emit({ type: 'approval_requested', request: { approvalId, ...request } });
+    });
+  }
+
+  private async settle(store: TaskStore, workflowStatus: string, error?: unknown): Promise<TaskOutcome> {
     const { error: _previous, ...task } = store.readTask();
     const emit = this.emitter(store);
     if (workflowStatus === 'suspended') {
@@ -159,10 +259,17 @@ export class Engine {
     }
     if (workflowStatus === 'success') {
       const rejected = [store.readGate('requirements'), store.readGate('design')].some(g => g.decision === 'rejected');
-      const status = rejected ? 'rejected' : 'completed';
-      store.writeTask({ ...task, status });
-      emit({ type: 'task_finished', status });
-      return { taskId: store.id, status };
+      if (rejected) {
+        // 目录可能在上次退出前已经移除。
+        if (existsSync(store.worktreePath)) await (await Worktree.open(this.repoRoot, store)).removeIfUnused(this.repoRoot);
+        store.writeTask({ ...task, status: 'rejected' });
+        emit({ type: 'task_finished', status: 'rejected' });
+        return { taskId: store.id, status: 'rejected' };
+      }
+      const worktree = await Worktree.open(this.repoRoot, store);
+      store.writeTask({ ...task, status: 'completed' });
+      emit({ type: 'task_finished', status: 'completed' });
+      return { taskId: store.id, status: 'completed', branch: worktree.record.branch, commits: await worktree.commitCount() };
     }
     const message = errorMessage(error) ?? `workflow ${workflowStatus}`;
     store.writeTask({ ...task, status: 'failed', error: message });
@@ -185,11 +292,6 @@ export class Engine {
     for (const role of ROLES) this.resolveModel(role, config.roles[role].model);
     return config;
   }
-}
-
-function resolveBuiltinModel(role: Role, model: string): MastraModelConfig {
-  if (model === DEMO_MODEL) return createDemoModel(role);
-  throw new CrewError('MODEL_UNSUPPORTED', `${role}: ${model}`);
 }
 
 function errorMessage(error: unknown): string | undefined {

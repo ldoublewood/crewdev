@@ -1,8 +1,11 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { Engine, type UserResponse } from '../src/engine/index.js';
-import { git, goodRequirements, makeRepo, openEngine, promptOf } from './helpers.js';
+import { git, goodRequirements, makeRepo, openEngine, promptOf, submitTask, writeFile } from './helpers.js';
+
+/** 用户工作区和主分支的状态。 */
+const snapshot = (repo: string) => git(repo, 'status', '--porcelain', '--branch') + git(repo, 'for-each-ref', 'refs/heads/main') + git(repo, 'stash', 'list');
 
 const approve: UserResponse = { action: 'approve' };
 
@@ -11,7 +14,7 @@ describe('完整流程', () => {
     const at = makeRepo();
     const { engine, calls, events } = await openEngine(at);
     engine.init();
-    const before = git(at.repo, 'status', '--porcelain', '--branch') + git(at.repo, 'for-each-ref');
+    const before = snapshot(at.repo);
 
     let outcome = await engine.start('加一个功能');
     const id = outcome.taskId;
@@ -24,21 +27,21 @@ describe('完整流程', () => {
     outcome = await engine.respond(id, promptOf(outcome).promptId, approve);
     expect(outcome.status).toBe('completed');
 
-    expect(calls.map(c => c.role)).toEqual(['productManager', 'productManager', 'architect', 'engineer', 'tester']);
+    expect(calls.map(c => c.role)).toEqual(['productManager', 'productManager', 'architect', 'engineer', 'engineer', 'engineer', 'tester']);
     const { dir, status, tokens } = engine.listTasks()[0]!;
     expect(status).toBe('completed');
-    expect(tokens).toBe(5 * 120);
+    expect(tokens).toBe(7 * 120);
     for (const name of ['requirements', 'design', 'implementation', 'verification']) {
       expect(() => JSON.parse(readFileSync(join(dir, 'documents', `${name}.json`), 'utf8'))).not.toThrow();
     }
     expect(events.at(-1)).toMatchObject({ type: 'task_finished', status: 'completed' });
-    expect(git(at.repo, 'status', '--porcelain', '--branch') + git(at.repo, 'for-each-ref')).toBe(before);
+    expect(snapshot(at.repo)).toBe(before);
   });
 
   it('测试员看不到工程师的自我评价', async () => {
     const { engine, calls } = await openEngine(makeRepo(), {
       productManager: [{ tool: 'submit_requirements', input: goodRequirements }],
-      engineer: [{ tool: 'submit_implementation', input: { tasks: [{ taskId: 'T-1', summary: '自夸内容-全部通过' }] } }],
+      engineer: [writeFile('a.txt', 'a'), submitTask('自夸内容-全部通过')],
     });
     engine.init();
     let outcome = await engine.start('需求');
@@ -84,13 +87,17 @@ describe('人工确认点', () => {
   });
 
   it.each(['requirements', 'design'])('在 %s 确认点放弃后，后面的角色不再工作', async phase => {
-    const { engine, calls } = await openEngine(makeRepo(), direct);
+    const at = makeRepo();
+    const { engine, calls } = await openEngine(at, direct);
     engine.init();
     let outcome = await engine.start('需求');
     if (phase === 'design') outcome = await engine.respond(outcome.taskId, promptOf(outcome).promptId, approve);
     outcome = await engine.respond(outcome.taskId, promptOf(outcome).promptId, { action: 'reject' });
     expect(outcome.status).toBe('rejected');
     expect(calls.some(c => c.role === 'engineer')).toBe(false);
+    // 没有用到的分支和目录会清掉
+    expect(git(at.repo, 'for-each-ref', 'refs/heads/crewdev')).toBe('');
+    expect(git(at.repo, 'worktree', 'list').trim().split('\n')).toHaveLength(1);
     await expect(engine.resume(outcome.taskId)).rejects.toMatchObject({ code: 'TASK_NOT_RESUMABLE' });
   });
 });
@@ -140,7 +147,7 @@ describe('交接文档校验', () => {
 });
 
 describe('启动前检查', () => {
-  it('没有配置、需求为空、真实模型都会在创建任务前报错', async () => {
+  it('没有配置、需求为空、模型不认识、缺少密钥都会在创建任务前报错', async () => {
     const at = makeRepo();
     const engine = await Engine.open({ cwd: at.repo, homeDir: at.homeDir });
     await expect(engine.start('需求')).rejects.toMatchObject({ code: 'CONFIG_MISSING' });
@@ -148,8 +155,12 @@ describe('启动前检查', () => {
     expect(() => engine.init()).toThrow(expect.objectContaining({ code: 'CONFIG_EXISTS' }));
     await expect(engine.start('  ')).rejects.toMatchObject({ code: 'EMPTY_REQUEST' });
     const { writeFileSync } = await import('node:fs');
-    writeFileSync(path, readFileSync(path, 'utf8').replace('demo/scripted', 'openai/some-model'));
+    writeFileSync(path, readFileSync(path, 'utf8').replace('demo/scripted', 'nobody/some-model'));
     await expect(engine.start('需求')).rejects.toMatchObject({ code: 'MODEL_UNSUPPORTED' });
+    vi.stubEnv('DEEPSEEK_API_KEY', '');
+    writeFileSync(path, readFileSync(path, 'utf8').replace('nobody/some-model', 'deepseek/deepseek-v4-flash'));
+    await expect(engine.start('需求')).rejects.toMatchObject({ code: 'API_KEY_MISSING', detail: expect.stringContaining('DEEPSEEK_API_KEY') });
+    vi.unstubAllEnvs();
     expect(engine.listTasks()).toEqual([]);
   });
 

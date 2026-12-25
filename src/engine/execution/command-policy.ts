@@ -234,6 +234,11 @@ function parseShell(input: string): { commands: SimpleCommand[]; complex: boolea
       word ??= '';
       for (i++; i < input.length && input[i] !== '"'; i++) {
         if (input[i] === '\\' && i + 1 < input.length) i++;
+        else if (input.startsWith('$?', i)) {
+          word += '0';
+          i++;
+          continue;
+        }
         else if (input[i] === '$' || input[i] === '`') complex = true;
         word += input[i];
       }
@@ -241,6 +246,10 @@ function parseShell(input: string): { commands: SimpleCommand[]; complex: boolea
     } else if (c === '\\') {
       if (input[i + 1] === '\n') i++;
       else word = (word ?? '') + (input[++i] ?? '');
+    } else if (input.startsWith('$?', i)) {
+      // 上一条命令的退出码，只可能是数字，不影响分析。
+      word = (word ?? '') + '0';
+      i++;
     } else if (c === '$' || c === '`') {
       complex = true;
       word = (word ?? '') + '$';

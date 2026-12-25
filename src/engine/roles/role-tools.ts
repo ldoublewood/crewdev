@@ -24,7 +24,7 @@ export function createRoleWorkspace(env: ExecutionEnvironment, access: 'read' | 
 export function createCommandTool(role: Role, runner: CommandRunner) {
   return createTool({
     id: 'run_command',
-    description: '在任务目录里执行一条 shell 命令，返回执行日志编号、退出码和输出。安装依赖、联网、删除文件需要用户同意；提交代码由程序完成。',
+    description: '在任务目录里执行一条 shell 命令，返回执行日志编号、退出码和输出。退出码会自动记录，不要追加 echo $?；运行测试时单独执行一条命令，不要接管道或其他命令，否则记录到的不是测试的退出码。安装依赖、联网、删除文件需要用户同意；提交代码由程序完成。',
     inputSchema: z.object({
       command: z.string().trim().min(1),
       timeoutSeconds: z.number().int().min(1).max(3600).optional(),

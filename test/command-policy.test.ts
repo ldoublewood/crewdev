@@ -28,6 +28,8 @@ describe('允许', () => {
     'timeout 30 npm test',
     "sed -i '/debug/d' src/a.js",
     'cp a.txt b.txt',
+    'npm test; echo "EXIT=$?"',
+    'npm test; echo $?',
     'NODE_ENV=test npm test',
     './node_modules/.bin/vitest run',
   ])('%s', command => expect(decide(command)).toBe('allow'));
@@ -54,6 +56,7 @@ describe('需要确认', () => {
     'echo $(ls)',
     'echo `ls`',
     'cat $FILE',
+    'echo "$?$(ls)"',
     'cat /etc/passwd',
     'cat ~/.bashrc',
     'cat ../other/file',
@@ -106,6 +109,8 @@ describe('禁止', () => {
     'mv a -t --target-directory=/etc',
     'tee /etc/x',
     'dd if=a of=/dev/sda',
+    'echo "$?"; sudo ls',
+    'echo $? > ../x',
   ])('%s', command => expect(decide(command)).toBe('deny'));
 });
 

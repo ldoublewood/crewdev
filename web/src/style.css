@@ -153,6 +153,7 @@ label { font-size: 0.875rem; color: var(--soft); }
 .login { min-height: 100vh; display: grid; align-content: center; justify-items: start; gap: 1.5rem; max-width: 60rem; margin: 0 auto; padding: 3rem 1.5rem; }
 .login h1 { font-size: clamp(2.25rem, 7vw, 4rem); line-height: 1.15; }
 .lead { max-width: 36em; font-size: 1.125rem; }
+.login .inline-form label { flex: 0 0 17rem; }
 .crew { list-style: none; padding: 0; width: 100%; display: grid; grid-template-columns: repeat(4, 1fr); }
 .crew li { display: grid; align-content: start; gap: 0.25rem; padding: 1rem 1rem 1.5rem; color: #fff; background: var(--who); }
 

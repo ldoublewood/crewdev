@@ -15,7 +15,8 @@ FROM node:24-bookworm-slim
 RUN apt-get update \
   && apt-get install -y --no-install-recommends ca-certificates git \
   && rm -rf /var/lib/apt/lists/* \
-  && mkdir /data && chown node:node /data
+  && mkdir /data && chown node:node /data \
+  && printf '#!/bin/sh\nexec node /app/out/dist/server/admin.js "$@"\n' > /usr/local/bin/crewdev-admin && chmod +x /usr/local/bin/crewdev-admin
 COPY --from=docker /usr/local/bin/docker /usr/local/bin/docker
 WORKDIR /app
 COPY --from=build /app/package.json ./

@@ -100,7 +100,7 @@ export async function prepareEnvironment(source: NodeJS.ProcessEnv, log: (messag
     GITHUB_CLIENT_ID: app.clientId,
     GITHUB_CLIENT_SECRET: app.clientSecret,
     GITHUB_PRIVATE_KEY_FILE: keyPath,
-    // 没有指定名单时，只有 App 的所有者能登录。
+    // 没有指定名单时，只有 App 的所有者不需要邀请码。
     ALLOWED_LOGINS: source['ALLOWED_LOGINS'] ?? app.owner,
   });
 }

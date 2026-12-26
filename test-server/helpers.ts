@@ -47,11 +47,13 @@ export function createServer(db: Database, fake: LocalGitHub, { registration = {
   const app = createApp({ db, accounts: new Accounts(db, registration), github, vault, publicUrl, webDir, installUrl: 'https://github.com/apps/test/installations/new', log: message => logs.push(message) });
 
   /** 走完真实的登录流程，返回一个已登录的客户端。 */
-  const logIn = async (login: string) => {
-    const start = await app.request('/auth/login');
+  const logIn = async (login: string, invite = '') => {
+    const start = await app.request(`/auth/login?${new URLSearchParams({ invite })}`);
     const callback = fake.authorize(start.headers.get('location')!, login);
     const done = await app.request(callback, { headers: { cookie: cookies(start) } });
     if (done.status !== 302) throw Object.assign(new Error(await done.text()), { status: done.status });
+    const refused = new URL(done.headers.get('location')!, ORIGIN).searchParams.get('refused');
+    if (refused) throw Object.assign(new Error(refused), { refused });
     return client(cookies(done));
   };
   const client = (cookie: string) => {

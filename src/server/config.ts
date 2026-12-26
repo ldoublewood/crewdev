@@ -19,8 +19,8 @@ const schema = z.object({
   /** 等待用户超过多少天后收起沙箱。 */
   PARK_AFTER_DAYS: z.coerce.number().positive().default(7),
   WORKER_CONCURRENCY: z.coerce.number().int().min(1).default(2),
-  REGISTRATION: z.enum(['closed', 'open']).default('closed'),
-  /** 允许登录的 GitHub 用户名，用逗号分隔。 */
+  REGISTRATION: z.enum(['closed', 'invite', 'open']).default('invite'),
+  /** 不需要邀请码就能登录的 GitHub 用户名，用逗号分隔。 */
   ALLOWED_LOGINS: z.string().default('').transform(v => v.split(',').map(s => s.trim()).filter(Boolean)),
   /** App 网址 github.com/apps/ 后面的部分。 */
   GITHUB_APP_SLUG: z.string().regex(/^[a-z0-9-]+$/),
@@ -70,7 +70,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   for (const name of SECRET_NAMES) delete env[name];
 
   const provider = createProvider(c);
-  const registration: Registration = c.REGISTRATION === 'open' ? { mode: 'open' } : { mode: 'closed', allowedLogins: c.ALLOWED_LOGINS };
+  const registration: Registration = c.REGISTRATION === 'open' ? { mode: 'open' } : { mode: c.REGISTRATION, allowedLogins: c.ALLOWED_LOGINS };
   assertRegistrationIsSafe(registration, provider);
   return {
     databaseUrl: c.DATABASE_URL,

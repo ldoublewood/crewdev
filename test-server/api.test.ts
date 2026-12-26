@@ -47,7 +47,7 @@ describe('登录', () => {
   });
 
   it('不在名单里的用户不能登录，也不留下账号', async () => {
-    await expect(server.logIn('mallory')).rejects.toMatchObject({ status: 403 });
+    await expect(server.logIn('mallory')).rejects.toMatchObject({ refused: 'closed' });
     expect(await database.db.asSystem(query => query(`select 1 from users where login = 'mallory'`))).toEqual([]);
   });
 

@@ -10,7 +10,7 @@ import { configSchema, DEMO_MODEL, ROLES, TASK_MODES } from '../engine/config/co
 import { checkResponse, userResponseSchema, type UserPrompt } from '../engine/prompts.js';
 import type { Report } from '../engine/report/build-report.js';
 import { newTaskId } from '../engine/store/file-task-store.js';
-import { SESSION_DAYS, type Accounts } from './accounts.js';
+import { LoginRefused, SESSION_DAYS, type Accounts } from './accounts.js';
 import type { Database, Query } from './database.js';
 import { GitHubError, type GitHub } from './github.js';
 import type { KeyVault } from './key-vault.js';
@@ -106,22 +106,33 @@ export function createApp({ db, accounts, github, vault, publicUrl, installUrl, 
 
   // —— 登录 ——
 
+  /** 登录页需要的信息，不登录也能读取。 */
+  app.get('/auth/options', c => c.json({ needsInvite: accounts.needsInvite }));
+
   app.get('/auth/login', c => {
+    // 邀请码先存在 cookie 里，从 GitHub 回来后再核对。
+    const invite = (c.req.query('invite') ?? '').replace(/[^A-Za-z]/g, '').slice(0, 40);
     const [state, verifier] = [randomBytes(24).toString('base64url'), randomBytes(32).toString('base64url')];
-    setCookie(c, loginCookie, `${state}.${verifier}`, { ...cookieOptions, maxAge: 600 });
+    setCookie(c, loginCookie, `${state}.${verifier}.${invite}`, { ...cookieOptions, maxAge: 600 });
     return c.redirect(github.authorizeUrl(state, createHash('sha256').update(verifier).digest('base64url'), redirectUri));
   });
 
   app.get('/auth/callback', async c => {
-    const [state = '', verifier = ''] = (getCookie(c, loginCookie) ?? '').split('.');
+    const [state = '', verifier = '', invite = ''] = (getCookie(c, loginCookie) ?? '').split('.');
     deleteCookie(c, loginCookie, cookieOptions);
     const { code, state: returned } = c.req.query();
     // 核对 state，防止别人把自己的登录结果塞给用户。
     if (!code || !returned || !state || !sameText(state, returned)) throw new ApiError(400, 'LOGIN_EXPIRED', '登录已过期，请重新登录');
     const token = await github.exchangeCode(code, verifier, redirectUri);
     const user = await github.user(token);
-    if (!accounts.mayLogIn(user)) throw new ApiError(403, 'NOT_INVITED', '目前没有开放注册');
-    const session = await accounts.logIn(user, await github.repositories(token));
+    let session: string;
+    try {
+      session = await accounts.logIn(user, await github.repositories(token), invite);
+    } catch (error) {
+      // 回到登录页说明原因，用户可以直接在那里填写邀请码。
+      if (error instanceof LoginRefused) return c.redirect(`/?refused=${error.reason}`);
+      throw error;
+    }
     setCookie(c, sessionCookie, session, { ...cookieOptions, maxAge: SESSION_DAYS * 86_400 });
     return c.redirect('/');
   });

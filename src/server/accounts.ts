@@ -1,23 +1,36 @@
-import { createHash, randomBytes, randomInt } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import type { SandboxProvider } from '../sandbox/types.js';
 import type { Database, Query } from './database.js';
+import { randomLetters, redeemInvite } from './invites.js';
 import type { GitHubRepository, GitHubUser } from './github.js';
 
-/** closed：只有名单里的 GitHub 用户能登录；open：任何人都能注册。 */
-export type Registration = { mode: 'closed'; allowedLogins: string[] } | { mode: 'open' };
+/**
+ * closed：只有名单里的 GitHub 用户能登录。
+ * invite：新用户凭邀请码注册，名单里的不需要；已经注册的正常登录。
+ * open：任何人都能注册。
+ */
+export type Registration = { mode: 'closed' | 'invite'; allowedLogins: string[] } | { mode: 'open' };
+
+/** 登录被拒绝的原因，网页会显示对应的说明。 */
+export type RefusalReason = 'closed' | 'invite-required' | 'invite-invalid';
+
+export class LoginRefused extends Error {
+  constructor(readonly reason: RefusalReason) {
+    super(reason);
+    this.name = 'LoginRefused';
+  }
+}
 
 /** 普通容器与主机共用内核，不能运行陌生人的代码。配置冲突时拒绝启动，而不是只给出警告。 */
 export function assertRegistrationIsSafe(registration: Registration, provider: Pick<SandboxProvider, 'name' | 'safeForStrangers'>): void {
   if (registration.mode === 'open' && !provider.safeForStrangers) {
-    throw new Error(`使用 ${provider.name} 沙箱时不能开放公开注册：它不能安全运行陌生人的代码。请改用 e2b，或者把 REGISTRATION 设为 closed`);
+    throw new Error(`使用 ${provider.name} 沙箱时不能开放公开注册：它不能安全运行陌生人的代码。请改用 e2b，或者把 REGISTRATION 设为 invite`);
   }
 }
 
 export const SESSION_DAYS = 30;
 const MAX_REPOSITORIES = 5000;
 const DEVICE_MINUTES = 10;
-/** 去掉了容易看错的字母，也没有元音，避免拼出单词。 */
-const CODE_LETTERS = 'BCDFGHJKLMNPQRSTVWXZ';
 
 /** 登录与会话。 */
 export class Accounts {
@@ -26,15 +39,28 @@ export class Accounts {
     private readonly registration: Registration,
   ) {}
 
-  mayLogIn({ login }: GitHubUser): boolean {
-    return this.registration.mode === 'open' || this.registration.allowedLogins.some(allowed => allowed.toLowerCase() === login.toLowerCase());
+  /** 新用户是否需要邀请码。 */
+  get needsInvite(): boolean {
+    return this.registration.mode === 'invite';
   }
 
-  /** 登记用户和他授权的仓库，返回新会话的令牌。不在这次列表里的仓库视为已撤销授权。 */
-  async logIn(user: GitHubUser, repositories: GitHubRepository[]): Promise<string> {
+  /**
+   * 登记用户和他授权的仓库，返回新会话的令牌。不在这次列表里的仓库视为已撤销授权。
+   * 不允许登录或注册时抛出 LoginRefused，并且不留下任何记录。
+   */
+  async logIn(user: GitHubUser, repositories: GitHubRepository[], invite?: string): Promise<string> {
+    const listed = this.registration.mode === 'open' || this.registration.allowedLogins.some(allowed => allowed.toLowerCase() === user.login.toLowerCase());
+    if (this.registration.mode === 'closed' && !listed) throw new LoginRefused('closed');
     return this.db.asSystem(async query => {
-      const [row] = await query<{ id: string }>('insert into users (github_id, login) values ($1, $2) on conflict (github_id) do update set login = excluded.login returning id', [user.id, user.login]);
+      const [created] = await query<{ id: string }>('insert into users (github_id, login) values ($1, $2) on conflict (github_id) do nothing returning id', [user.id, user.login]);
+      // 抛出错误时整个事务撤销，刚建立的账号也不会留下。
+      if (created && !listed) {
+        if (!invite) throw new LoginRefused('invite-required');
+        if (!(await redeemInvite(query, invite, created.id))) throw new LoginRefused('invite-invalid');
+      }
+      const [row] = await query<{ id: string }>('update users set login = $2 where github_id = $1 returning id', [user.id, user.login]);
       const userId = row!.id;
+      if (created) await query(`insert into audit_log (user_id, action, detail) values ($1, 'register', $2)`, [userId, listed ? '' : 'invite']);
       await query('update repositories set authorized = false where user_id = $1', [userId]);
       for (const repo of repositories.slice(0, MAX_REPOSITORIES)) {
         await query(
@@ -50,7 +76,7 @@ export class Accounts {
   /** 命令行开始登录。返回给命令行的 deviceCode 只有它自己知道，userCode 显示给用户核对。 */
   async startDevice(): Promise<{ deviceCode: string; userCode: string }> {
     const deviceCode = randomBytes(32).toString('base64url');
-    const letters = Array.from({ length: 8 }, () => CODE_LETTERS[randomInt(CODE_LETTERS.length)]).join('');
+    const letters = randomLetters(8);
     const userCode = `${letters.slice(0, 4)}-${letters.slice(4)}`;
     await this.db.asSystem(async query => {
       await query('delete from device_logins where expires_at < now()');

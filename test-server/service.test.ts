@@ -45,7 +45,7 @@ describe('配置', () => {
   it('读取后从环境变量中移除密钥，子进程继承不到', () => {
     const env = settings({ E2B_API_KEY: 'e2b_0123456789' });
     const config = loadConfig(env);
-    expect(config.registration).toEqual({ mode: 'closed', allowedLogins: ['alice', 'bob'] });
+    expect(config.registration).toEqual({ mode: 'invite', allowedLogins: ['alice', 'bob'] });
     for (const name of ['DATABASE_URL', 'MASTER_KEY', 'GITHUB_CLIENT_SECRET', 'E2B_API_KEY']) expect(env).not.toHaveProperty(name);
   });
 

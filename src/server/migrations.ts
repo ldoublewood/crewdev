@@ -179,4 +179,18 @@ export const MIGRATIONS: readonly string[] = [
   );
   alter table device_logins enable row level security;
   `,
+  `
+  -- 邀请码，只保存哈希。每个只能用于一次注册；使用者删除账号后也不能再用
+  create table invites (
+    id int generated always as identity primary key,
+    code_hash bytea not null unique,
+    note text not null default '',
+    created_at timestamptz not null default now(),
+    expires_at timestamptz not null,
+    used_at timestamptz,
+    used_by uuid references users on delete set null,
+    revoked_at timestamptz
+  );
+  alter table invites enable row level security;
+  `,
 ];

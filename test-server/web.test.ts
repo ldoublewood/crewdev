@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { chromium, type Browser, type Page } from 'playwright-core';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from 'vitest';
+import { createInvites } from '../src/server/invites.js';
 import { git, goodRequirements, runCommand, submitTask, writeFile } from '../test/helpers.js';
 import { claim, startStack, USER_KEY, type Stack } from './worker-kit.js';
 
@@ -64,7 +65,7 @@ it('完整流程：登录、填密钥、新建任务、确认、查看报告、�
     await page.goto(site.url);
     await shot('1-登录');
     problems = []; // 未登录时查询身份会返回 401，属于正常情况
-    await page.getByRole('link', { name: '用 GitHub 登录' }).click();
+    await click('用 GitHub 登录');
     await page.getByText('填写一个模型厂商的 API 密钥').waitFor();
     await page.getByRole('link', { name: '去设置' }).click();
     await page.getByLabel('API 密钥').fill(USER_KEY);
@@ -119,7 +120,7 @@ it('两个页面同时处理同一件事：一个成功，另一个说明已经�
   const t = await stack.newTask();
   await stack.worker().run();
   await page.goto(site.url);
-  await page.getByRole('link', { name: '用 GitHub 登录' }).click();
+  await click('用 GitHub 登录');
   await page.getByRole('link', { name: '需求', exact: true }).click();
   await page.getByRole('heading', { name: '这些需求和验收标准对吗？' }).waitFor();
   await page.route('**/stream*', route => route.abort());
@@ -133,11 +134,36 @@ it('两个页面同时处理同一件事：一个成功，另一个说明已经�
 it('未登录时打开任务或设备页面，登录后回到原来的地方', async () => {
   const { userCode, url } = (await (await fetch(`${site.url}/auth/device`, { method: 'POST' })).json()) as { userCode: string; url: string };
   await page.goto(url);
-  await page.getByRole('link', { name: '用 GitHub 登录' }).click();
+  await click('用 GitHub 登录');
   await page.getByText(userCode).waitFor();
   await shot('10-命令行登录');
   await click('代码一致，允许登录');
   await page.getByText('命令行已登录').waitFor();
+});
+
+it('凭邀请码注册：没有或填错时说明原因，打开邀请链接后可以直接注册', async () => {
+  const invited = await stack.listen(webDir, { mode: 'invite', allowedLogins: [] });
+  try {
+    await stack.db.asSystem(query => query('delete from users'));
+    const [code] = await stack.db.asSystem(query => createInvites(query, { count: 1, days: 1, note: '' }));
+    await page.goto(invited.url);
+    await click('用 GitHub 登录');
+    await page.getByText('这个 GitHub 账号还没有注册').waitFor();
+    await page.getByLabel(/邀请码/).fill('BBBB-BBBB-BBBB');
+    await click('用 GitHub 登录');
+    await page.getByText('邀请码不正确、已过期或已经被使用').waitFor();
+    await shot('11-邀请码');
+    await page.goto(`${invited.url}/?invite=${code}`);
+    expect(await page.getByLabel(/邀请码/).inputValue()).toBe(code);
+    await click('用 GitHub 登录');
+    await page.getByText('开始之前').waitFor();
+    // 之后登录不再需要邀请码
+    await click('退出');
+    await click('用 GitHub 登录');
+    await page.getByText('开始之前').waitFor();
+  } finally {
+    await invited.close();
+  }
 });
 
 it('页面的安全设置：只能加载本站内容，不能被嵌入；不存在的地址返回 404', async () => {

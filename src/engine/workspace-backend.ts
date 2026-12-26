@@ -14,6 +14,8 @@ export interface WorkspaceBackend {
   /** 打开任务的分支，第一次调用时创建。中途被打断后重复调用是安全的。 */
   openRepository(store: TaskStore): Promise<TaskRepository>;
   openEnvironment(store: TaskStore, repository: TaskRepository, config: CrewConfig): Promise<ExecutionEnvironment>;
+  /** 工作内容的编号。编号变了，说明之前未提交的改动已经不在了。 */
+  workspaceId(store: TaskStore): string;
   /** 用户没有提交的改动数量，它们不会进入任务。 */
   countUncommitted(): Promise<number>;
   /** 任务结束后释放不再需要的资源，例如销毁沙箱。提交历史必须保留。 */

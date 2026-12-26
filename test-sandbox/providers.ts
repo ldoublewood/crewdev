@@ -2,8 +2,11 @@ import { DockerProvider } from '../src/sandbox/docker.js';
 import { E2BProvider } from '../src/sandbox/e2b.js';
 import { SandboxGoneError, type SandboxProvider } from '../src/sandbox/types.js';
 
+/** 每个测试进程用自己的命名空间，几组测试才能同时运行。 */
+const namespace = `crewdev-test-${process.pid}`;
+
 /** 本机的 Docker 没有 cgroup，资源限制不生效，只能用于开发。 */
-export const docker = new DockerProvider({ image: 'crewdev-sandbox:dev', namespace: 'crewdev-test', memoryMb: 1024, cpus: 1, pids: 256, allowUnenforcedLimits: true });
+export const docker = new DockerProvider({ image: 'crewdev-sandbox:dev', namespace, memoryMb: 1024, cpus: 1, pids: 256, allowUnenforcedLimits: true });
 
 const apiKey = process.env['E2B_API_KEY'];
 
@@ -14,7 +17,7 @@ export function providersUnderTest(): [string, SandboxProvider][] {
   if (wanted !== 'e2b') list.push(['docker', docker]);
   if (wanted !== 'docker') {
     if (!apiKey) throw new Error('测试 E2B 需要环境变量 E2B_API_KEY');
-    list.push(['e2b', new E2BProvider({ apiKey, template: 'crewdev-sandbox-dev', namespace: 'crewdev-test' })]);
+    list.push(['e2b', new E2BProvider({ apiKey, template: 'crewdev-sandbox-dev', namespace })]);
   }
   return list;
 }

@@ -28,7 +28,7 @@ import type { CommandRunner } from '../execution/command-runner.js';
 import type { ExecutionEnvironment } from '../execution/environment.js';
 import { describeFiles } from '../git/repository.js';
 import type { TaskRepository } from '../git/task-repository.js';
-import { createCommandTool, createDeleteTool, createRoleWorkspace, createTesterWorkspace } from '../roles/role-tools.js';
+import { carryOut, createCommandTool, createDeleteTool, createRoleWorkspace, createTesterWorkspace } from '../roles/role-tools.js';
 import { checkClaims, findFailedEvidence } from '../verification/check-claims.js';
 import { isTestFile } from '../verification/test-files.js';
 
@@ -39,6 +39,8 @@ export interface WorkflowContext {
   config: CrewConfig;
   /** 任务的工作目录和执行环境，第一次用到时才创建。 */
   workbench: () => Promise<Workbench>;
+  /** 当前工作内容的编号，用来判断保存的对话是否还能接着用。 */
+  workspaceId: () => string;
   signal: AbortSignal;
   /** 遇到可以稍后重试的错误时调用：停下来并保留进度。 */
   halt: (error: CrewError) => void;
@@ -92,10 +94,39 @@ export function createCrewWorkflow(ctx: WorkflowContext) {
     ctx.emit({ type: 'usage', role, model, ...usage, cost, totalTokens: tokens, totalCost });
   };
 
-  const run = <D extends Record<string, Deliverable<unknown>>>(role: Role, input: unknown, deliverables: D, access: Pick<RunRoleOptions<D>, 'workspace' | 'tools'>) => {
+  /** 某项工作之前保存的对话。工作目录或沙箱已经换过时不能再用。 */
+  const savedProgress = (key: string) => {
+    const saved = store.readCheckpoint();
+    return saved?.key === key && saved.workspace === ctx.workspaceId() ? saved : undefined;
+  };
+
+  /** 用户在暂停期间答复过的操作由程序直接完成，再把结果告诉模型，不必让它重新请求一次。 */
+  const resumeWork = async (role: Role, key: string) => {
+    const saved = savedProgress(key);
+    const decided = saved && store.readDecisions().find(d => d.approval?.role === role && !d.approval.recheckOf);
+    if (!decided) return saved;
+    const { runner, env } = await ctx.workbench();
+    const request = decided.approval!;
+    const result = await carryOut(request, runner, env);
+    store.takeDecision(decided.key); // 规则变化后可能不再需要确认，这时决定还留着
+    const content = `你刚才请求的操作需要用户决定，现在已有结果，不用再请求一次。\n操作：${request.command}\n${result}\n\n同一轮里你调用的其他工具可能已经生效，需要时先查看文件再继续。`;
+    const resumed = { ...saved, messages: [...saved.messages, { role: 'user', content }] };
+    store.writeCheckpoint(resumed);
+    return resumed;
+  };
+
+  const run = async <D extends Record<string, Deliverable<unknown>>>(role: Role, work: string, input: unknown, deliverables: D, access: Pick<RunRoleOptions<D>, 'workspace' | 'tools'>) => {
     const modelName = ctx.config.roles[role].model;
     const model = ctx.resolveModel(role, modelName);
-    return runRole({ role, mode, model, modelName, language: ctx.config.language, input, deliverables, emit: ctx.emit, recordUsage, signal: ctx.signal, beforeModelCall: () => budget.check(), ...access });
+    return runRole({ role, mode, model, modelName, language: ctx.config.language, input, deliverables, emit: ctx.emit, recordUsage, signal: ctx.signal,
+      resumeFrom: await resumeWork(role, `${role}:${work}`),
+      saveProgress: progress => store.writeCheckpoint({ key: `${role}:${work}`, workspace: ctx.workspaceId(), ...progress }),
+      beforeModelCall: async () => {
+        await store.flush();
+        await budget.check();
+      },
+      ...access,
+    });
   };
   const save = (name: DocumentName, document: unknown) => {
     ctx.emit({ type: 'document_saved', name, path: store.writeDocument(name, document) });
@@ -167,10 +198,10 @@ export function createCrewWorkflow(ctx: WorkflowContext) {
     const input = { request: store.readTask().request, repository: describeFiles(await worktree.files()), dialogue: gate.dialogue };
     // 整个任务只允许提问一轮，之后不再提供提问工具。
     if (gate.dialogue.length > 0) {
-      const { value } = await run('productManager', input, { document: submit }, readOnly(env));
+      const { value } = await run('productManager', promptId, input, { document: submit }, readOnly(env));
       return { promptId, kind: 'confirm-requirements', document: value };
     }
-    const result = await run('productManager', input, { document: submit, questions: ask }, readOnly(env));
+    const result = await run('productManager', promptId, input, { document: submit, questions: ask }, readOnly(env));
     return result.kind === 'questions'
       ? { promptId, kind: 'questions', questions: result.value.questions }
       : { promptId, kind: 'confirm-requirements', document: result.value };
@@ -203,6 +234,7 @@ export function createCrewWorkflow(ctx: WorkflowContext) {
     const { worktree, env } = await ctx.workbench();
     const { value } = await run(
       'architect',
+      promptId,
       { requirements: confirmed, repository: describeFiles(await worktree.files()), dialogue: gate.dialogue },
       { document: { tool: 'submit_design', description: '提交设计文档', schema: designSchemaFor(confirmed) } },
       readOnly(env),
@@ -250,8 +282,6 @@ export function createCrewWorkflow(ctx: WorkflowContext) {
         store.writeCompletedTasks(completed);
         ctx.emit({ type: 'step_committed', step: task.taskId, commit: task.commit });
       };
-      // 上次被打断时留下的半成品：存成备份，再从最近的提交重做。
-      await setAside(worktree, 'interrupted');
 
       for (const [index, task] of plan.tasks.entries()) {
         if (completed.some(c => c.taskId === task.id)) continue;
@@ -260,9 +290,12 @@ export function createCrewWorkflow(ctx: WorkflowContext) {
           record({ taskId: task.id, summary: task.title, commit: existing });
           continue;
         }
+        // 有保存的对话就接着做；否则把上次留下的半成品存成备份，从最近的提交重做。
+        if (!savedProgress(`engineer:${task.id}`)) await setAside(worktree, 'interrupted');
         ctx.emit({ type: 'step_started', step: task.id, title: task.title, index: index + 1, total: plan.tasks.length });
         const { value } = await run(
           'engineer',
+          task.id,
           {
             requirements: confirmed,
             ...designInput(plan),
@@ -309,7 +342,7 @@ export function createCrewWorkflow(ctx: WorkflowContext) {
         }
 
         if (!state.claims) {
-          await setAside(worktree, 'interrupted');
+          if (!savedProgress(`tester:verify-${round}`)) await setAside(worktree, 'interrupted');
           const existing = new Set(await worktree.files());
           const diff = await worktree.diff();
           const questioned = state.fix?.disputes ?? [];
@@ -317,6 +350,7 @@ export function createCrewWorkflow(ctx: WorkflowContext) {
           // 故意不传工程师的说明、提交信息和之前几轮的结论，避免测试员受影响。
           const { value } = await run(
             'tester',
+            `verify-${round}`,
             {
               requirements: confirmed,
               ...designInput(plan),
@@ -390,10 +424,11 @@ export function createCrewWorkflow(ctx: WorkflowContext) {
     const title = `返工 ${round}：修复 ${failures.map(f => f.criterionId).join('、')}`;
     const existing = await worktree.findTaskCommit(step);
     if (existing) return { commit: existing, summary: title };
-    await setAside(worktree, 'interrupted');
+    if (!savedProgress(`engineer:${step}`)) await setAside(worktree, 'interrupted');
     const commands = store.readCommands();
     const { value } = await run(
       'engineer',
+      step,
       {
         requirements: confirmed,
         ...designInput(plan),

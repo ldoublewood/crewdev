@@ -207,7 +207,7 @@ describe('进程被强制结束（真实的 kill -9）', () => {
   }
   const isRunning = (pattern: string) => spawnSync('pgrep', ['-f', pattern]).status === 0;
 
-  it.each(['off', 'auto'])('工程师执行命令时（隔离：%s）：残留的命令不会影响恢复，半成品存为备份，然后重做并完成', async isolation => {
+  it.each(['off', 'auto'])('工程师执行命令时（隔离：%s）：先清理残留的命令，再接着原来的对话完成', async isolation => {
     const { at, engine } = await setup({ commands: { isolation } });
     await killDuringCommand(at, { ...base, engineer: [writeFile('half.txt', '半成品'), runCommand('sleep 25.375; echo late > late.txt')] });
     // 没有隔离时命令会残留，由恢复流程清理；隔离环境会随主进程一起结束
@@ -220,8 +220,8 @@ describe('进程被强制结束（真实的 kill -9）', () => {
     expect(outcome).toMatchObject({ verdict: 'merge', commits: 1 });
     expect(isRunning('^sleep 25[.]375$')).toBe(false);
     expect(second.calls.map(c => c.role)).toEqual(['engineer', 'engineer', 'tester', 'tester']);
-    expect(git(at.repo, 'ls-tree', '--name-only', (outcome as { branch: string }).branch)).toBe('a.txt\nhello.txt\n');
-    expect(second.events.find(e => e.type === 'changes_set_aside')).toMatchObject({ reason: 'interrupted' });
+    expect(git(at.repo, 'ls-tree', '--name-only', (outcome as { branch: string }).branch)).toBe('a.txt\nhalf.txt\nhello.txt\n');
+    expect(second.calls[0]!.seen).toContain('half.txt');
   });
 
   it('测试员执行命令时：工程师的工作不重做，验证重新进行', async () => {

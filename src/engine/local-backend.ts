@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { CrewConfig } from './config/config.js';
 import type { ExecutionEnvironment } from './execution/environment.js';
@@ -42,6 +42,10 @@ export class LocalBackend implements WorkspaceBackend {
     });
   }
 
+  workspaceId(store: TaskStore): string {
+    return store.worktreePath;
+  }
+
   countUncommitted(): Promise<number> {
     return countUncommitted(this.repoRoot);
   }
@@ -58,7 +62,7 @@ export class LocalBackend implements WorkspaceBackend {
       backupRef = await worktree.setAside();
       await worktree.remove();
     }
-    store.removeWorkFiles();
+    for (const name of ['worktree', 'home']) rmSync(join(store.dir, name), { recursive: true, force: true });
     return backupRef;
   }
 }

@@ -54,7 +54,7 @@ export class CommandRunner {
 
   /** 删除文件也需要用户同意，走同一套确认和记录。 */
   async approveDelete(role: Role, path: string): Promise<string | undefined> {
-    const answer = await this.approve(role, 'delete', `delete ${path}`, [sayIn(this.options.language)('会删除文件', 'deletes files')], false);
+    const answer = await this.approve(role, 'delete', `delete ${path}`, [sayIn(this.options.language)('会删除文件', 'deletes files')], { network: false });
     return answer.allowed ? undefined : answer.message;
   }
 
@@ -80,7 +80,7 @@ export class CommandRunner {
       return { record, message: `命令被禁止，没有执行：${verdict.reasons.join('；')}。请换一种做法。` };
     }
     if (verdict.decision === 'confirm') {
-      const answer = await this.approve(role, 'command', command, verdict.reasons, verdict.network);
+      const answer = await this.approve(role, 'command', command, verdict.reasons, { network: verdict.network, timeoutSeconds, recheckOf });
       if (!answer.allowed) {
         const record = store.appendCommand({ ...base, outcome: 'rejected' });
         emit({ type: 'command_blocked', role, commandId: record.id, command: record.command, reasons: [sayIn(this.options.language)('用户没有同意', 'not approved by the user')] });
@@ -122,10 +122,10 @@ export class CommandRunner {
     return { record, message };
   }
 
-  private async approve(role: Role, kind: ApprovalRequest['kind'], command: string, reasons: string[], network: boolean): Promise<{ allowed: true } | { allowed: false; message: string }> {
+  private async approve(role: Role, kind: ApprovalRequest['kind'], command: string, reasons: string[], details: Pick<ApprovalRequest, 'network' | 'timeoutSeconds' | 'recheckOf'>): Promise<{ allowed: true } | { allowed: false; message: string }> {
     const { store } = this.options;
     if (store.isApproved(command)) return { allowed: true };
-    const answer = await this.options.requestApproval({ role, kind, command, reasons, network });
+    const answer = await this.options.requestApproval({ role, kind, command, reasons, ...details });
     if (answer.decision === 'deny') {
       return { allowed: false, message: `用户没有同意，没有执行。${answer.feedback ? `用户说：${answer.feedback}` : '请换一种做法。'}` };
     }

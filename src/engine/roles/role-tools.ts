@@ -1,6 +1,7 @@
 import { createTool } from '@mastra/core/tools';
 import { Workspace, WORKSPACE_TOOLS } from '@mastra/core/workspace';
 import { z } from 'zod';
+import type { ApprovalRequest } from '../approvals.js';
 import type { Role } from '../config/config.js';
 import type { CommandRunner } from '../execution/command-runner.js';
 import type { ExecutionEnvironment } from '../execution/environment.js';
@@ -47,11 +48,24 @@ export function createDeleteTool(role: Role, runner: CommandRunner, env: Executi
     id: 'delete_file',
     description: '删除任务目录里的一个文件，需要用户同意。',
     inputSchema: z.object({ path: z.string().min(1) }),
-    execute: async ({ path }) => {
-      const refusal = await runner.approveDelete(role, path);
-      if (refusal) return refusal;
-      await env.filesystem('write').deleteFile(path);
-      return `已删除 ${path}`;
-    },
+    execute: ({ path }) => deleteFile(role, runner, env, path),
   });
+}
+
+async function deleteFile(role: Role, runner: CommandRunner, env: ExecutionEnvironment, path: string): Promise<string> {
+  const refusal = await runner.approveDelete(role, path);
+  if (refusal) return refusal;
+  await env.filesystem('write').deleteFile(path);
+  return `已删除 ${path}`;
+}
+
+/** 执行上次运行时请求过、用户现在已经答复的操作，返回给模型看的文字。 */
+export async function carryOut(request: Omit<ApprovalRequest, 'approvalId'>, runner: CommandRunner, env: ExecutionEnvironment): Promise<string> {
+  const { role, kind, command, timeoutSeconds } = request;
+  if (kind === 'command') return runner.run(role, command, timeoutSeconds);
+  try {
+    return await deleteFile(role, runner, env, command.slice('delete '.length));
+  } catch (error) {
+    return `删除失败：${error instanceof Error ? error.message : String(error)}`;
+  }
 }

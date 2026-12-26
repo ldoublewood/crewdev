@@ -42,6 +42,10 @@ export class SandboxBackend implements WorkspaceBackend {
     return new SandboxEnvironment(sandbox, this.options.provider.name, () => this.suspend(store));
   }
 
+  workspaceId(store: TaskStore): string {
+    return store.readSandbox()?.id ?? '';
+  }
+
   countUncommitted(): Promise<number> {
     return countUncommitted(this.options.source);
   }

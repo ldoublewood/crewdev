@@ -177,9 +177,12 @@ describe('测试员', () => {
   });
 });
 
+/** 去掉 Mastra 附加的内部时间，它不是对话内容。 */
+const withoutTimes = (seen: string) => JSON.stringify(JSON.parse(seen, (key, value) => (key === 'providerOptions' ? undefined : value)));
+
 describe('中断', () => {
-  it('工程师工作时中断：已完成的任务不重做，半成品存为备份，未完成的任务重做', async () => {
-    const { at, engine, events, approver } = await setup(
+  it('工程师工作时中断：已完成的任务不重做，未完成的接着原来的对话继续，保留已有改动', async () => {
+    const { at, engine, events, calls, approver } = await setup(
       [writeFile('one.txt', '1'), submitTask(), writeFile('half.txt', '半成品'), runCommand('rm x')],
       {},
       ['T-1', 'T-2'],
@@ -191,12 +194,26 @@ describe('中断', () => {
 
     const second = await openEngine(at, { engineer: [writeFile('two.txt', '2'), submitTask()] });
     const outcome = await second.engine.resume(stopped.taskId);
-    const branch = branchOf(outcome);
     expect(outcome).toMatchObject({ commits: 2 });
-    expect(git(at.repo, 'ls-tree', '--name-only', branch)).toBe('hello.txt\none.txt\ntwo.txt\n');
-    const aside = second.events.find(e => e.type === 'changes_set_aside') as { ref: string };
-    expect(git(at.repo, 'show', `${aside.ref}:half.txt`)).toBe('半成品');
+    expect(git(at.repo, 'ls-tree', '--name-only', branchOf(outcome))).toBe('half.txt\nhello.txt\none.txt\ntwo.txt\n');
     expect(events.filter(e => e.type === 'step_committed')).toHaveLength(1);
+    // 恢复后模型看到的，与中断前最后一次调用看到的完全相同，之前花的费用没有浪费
+    expect(withoutTimes(second.calls[0]!.seen)).toBe(withoutTimes(calls.at(-1)!.seen));
+    expect(second.calls[0]!.seen).toContain('half.txt');
+    expect(second.events.some(e => e.type === 'changes_set_aside')).toBe(false);
+  });
+
+  it('保存的对话对应的工作目录已经不是现在这个：不接着做，半成品存为备份后重做', async () => {
+    const { at, engine, approver } = await setup([writeFile('half.txt', '半成品'), runCommand('rm x')]);
+    approver.answer = () => void queueMicrotask(() => engine.interrupt());
+    const stopped = await runToEnd(engine);
+    const file = join(engine.listTasks()[0]!.dir, 'checkpoint.json');
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), workspace: '别处' }));
+    const second = await openEngine(at, { engineer: [writeFile('a.txt', '1'), submitTask()] });
+    const outcome = await second.engine.resume(stopped.taskId);
+    expect(git(at.repo, 'ls-tree', '--name-only', branchOf(outcome))).toBe('a.txt\nhello.txt\n');
+    expect(second.calls[0]!.seen).not.toContain('half.txt');
+    expect(second.events.find(e => e.type === 'changes_set_aside')).toMatchObject({ reason: 'interrupted' });
   });
 
   it('中断会立即结束正在运行的命令，并且不留下假的执行记录', async () => {

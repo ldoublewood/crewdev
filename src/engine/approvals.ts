@@ -9,6 +9,9 @@ export interface ApprovalRequest {
   reasons: string[];
   /** 同意后是否会放开网络。 */
   network: boolean;
+  timeoutSeconds?: number;
+  /** 程序复核测试员的命令时，原来那条执行日志的编号。 */
+  recheckOf?: string;
 }
 
 export type ApprovalAnswer =

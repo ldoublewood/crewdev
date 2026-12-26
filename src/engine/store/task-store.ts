@@ -1,9 +1,8 @@
-import { createHash, randomBytes } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { join } from 'node:path';
 import { z } from 'zod';
-import type { BudgetLimits } from '../budget/budget-guard.js';
-import { TASK_MODES, type Role, type TaskMode } from '../config/config.js';
+import type { ApprovalAnswer, ApprovalRequest } from '../approvals.js';
+import type { BudgetAnswer, BudgetLimits } from '../budget/budget-guard.js';
+import { TASK_MODES, type Role } from '../config/config.js';
 import type { Design, Dispute, Requirements, Verification } from '../documents/schemas.js';
 import { CrewError } from '../errors.js';
 import type { DocumentName, EngineEvent } from '../events.js';
@@ -119,69 +118,74 @@ export interface CommandRecord {
   stderr?: string;
 }
 
-const TASK_ID = /^\d{8}-[0-9a-f]{6}$/;
+export const TASK_ID = /^\d{8}-[0-9a-f]{6}$/;
 
-export class RepoStore {
-  private readonly tasksDir: string;
-  /** 这个仓库的任务共用的下载缓存。 */
-  readonly cacheDir: string;
-
-  constructor(homeDir: string, repoRoot: string) {
-    const hash = createHash('sha256').update(repoRoot).digest('hex').slice(0, 12);
-    const repoDir = join(homeDir, 'repos', `${basename(repoRoot)}-${hash}`);
-    this.tasksDir = join(repoDir, 'tasks');
-    this.cacheDir = join(repoDir, 'cache');
-  }
-
-  create(request: string, mode: TaskMode): TaskStore {
-    const now = new Date();
-    const id = `${now.toISOString().slice(0, 10).replaceAll('-', '')}-${randomBytes(3).toString('hex')}`;
-    mkdirSync(join(this.tasksDir, id, 'documents'), { recursive: true, mode: 0o700 });
-    const store = new TaskStore(id, join(this.tasksDir, id));
-    store.writeTask({ id, request, mode, createdAt: now.toISOString(), status: 'running' });
-    return store;
-  }
-
-  open(id: string): TaskStore {
-    // 先检查格式，避免任务 ID 被当成路径使用。
-    if (!TASK_ID.test(id) || !existsSync(join(this.tasksDir, id, 'task.json'))) throw new CrewError('TASK_NOT_FOUND', id);
-    return new TaskStore(id, join(this.tasksDir, id));
-  }
-
-  list(): TaskStore[] {
-    if (!existsSync(this.tasksDir)) return [];
-    return readdirSync(this.tasksDir)
-      .filter(id => TASK_ID.test(id) && existsSync(join(this.tasksDir, id, 'task.json')))
-      .map(id => new TaskStore(id, join(this.tasksDir, id)));
-  }
+/** 对话进行到哪里。进程重启后从这里接着做，不必从头再来。 */
+export interface RoleCheckpoint {
+  /** 哪个角色的哪一项工作，例如 engineer:T-1。 */
+  key: string;
+  /** 对话对应的工作目录或沙箱。它没了，对话里提到的改动也就没了，不能再接着做。 */
+  workspace: string;
+  messages: unknown[];
+  failures: number;
 }
 
-export class TaskStore {
+/** 引擎停下来，等用户同意某个操作或提高预算。 */
+export interface PauseRequest {
+  requestId: string;
+  /** key 相同表示同一件事，用来匹配稍后的答复。 */
+  key: string;
+  /** 等待同意的操作；没有表示在等用户决定预算。 */
+  approval?: Omit<ApprovalRequest, 'approvalId'>;
+}
+
+/** 用户在引擎没有运行时做出的决定，引擎下次运行时取用。 */
+export interface StoredDecision extends Omit<PauseRequest, 'requestId'> {
+  answer: ApprovalAnswer | BudgetAnswer;
+}
+
+/**
+ * 一个任务的全部状态：若干份文档，加上几条只增不改的日志。
+ *
+ * 读写都是同步的。写入必须按顺序持久化：进程在任何时刻退出，保存下来的都是某一时刻之前的完整状态，
+ * 恢复逻辑依赖这一点。flush 之后，之前的写入保证已经保存。
+ */
+export abstract class TaskStore {
   constructor(
     readonly id: string,
+    /** 本机上的工作目录，存放 Git 仓库等文件。 */
     readonly dir: string,
   ) {}
 
-  get databaseUrl(): string {
-    return `file:${join(this.dir, 'progress.db')}`;
-  }
+  protected abstract read(key: string): unknown;
+  protected abstract write(key: string, value: unknown): void;
+  protected abstract remove(key: string): void;
+  protected abstract append(log: string, value: unknown): void;
+  protected abstract readLog<T>(log: string): T[];
+  abstract flush(): Promise<void>;
+  /** 数据所在的位置，用于显示和错误信息。 */
+  abstract locate(key: string): string;
+  /** 是否有活着的进程正在处理这个任务。 */
+  abstract isLocked(): boolean;
+  /** 取得任务锁，返回释放函数。防止两个进程同时推进同一个任务。 */
+  abstract lock(): () => void;
 
   readTask(): TaskRecord {
-    const parsed = taskSchema.safeParse(this.readJson('task.json'));
-    if (!parsed.success) throw new CrewError('STORE_CORRUPT', join(this.dir, 'task.json'));
+    const parsed = taskSchema.safeParse(this.read('task'));
+    if (!parsed.success) throw new CrewError('STORE_CORRUPT', this.locate('task'));
     return parsed.data;
   }
 
   writeTask(task: TaskRecord): void {
-    this.writeJson('task.json', task);
+    this.write('task', task);
   }
 
   readGate(phase: GatePhase): GateState {
-    return this.readOptional<GateState>(`gate-${phase}.json`) ?? { dialogue: [] };
+    return (this.read(`gate-${phase}`) as GateState | undefined) ?? { dialogue: [] };
   }
 
   writeGate(phase: GatePhase, state: GateState): void {
-    this.writeJson(`gate-${phase}.json`, state);
+    this.write(`gate-${phase}`, state);
   }
 
   pendingPrompt(): UserPrompt | undefined {
@@ -190,110 +194,145 @@ export class TaskStore {
 
   /** 写入交接文档，返回文件路径。内容在写入前已经由 Zod 校验。 */
   writeDocument(name: DocumentName, document: unknown): string {
-    return this.writeJson(join('documents', `${name}.json`), document);
+    this.write(`documents/${name}`, document);
+    return this.locate(`documents/${name}`);
   }
 
   readDocument<T>(name: DocumentName, schema: z.ZodType<T>): T {
-    const parsed = schema.safeParse(this.readJson(join('documents', `${name}.json`)));
+    const parsed = schema.safeParse(this.read(`documents/${name}`));
     if (!parsed.success) throw new CrewError('STORE_CORRUPT', `${name}.json\n${z.prettifyError(parsed.error)}`);
     return parsed.data;
   }
 
   appendEvent(event: EngineEvent): void {
-    this.appendLine('events.jsonl', event);
+    this.append('events', event);
   }
 
   readEvents(): EngineEvent[] {
-    return this.readLines<EngineEvent>('events.jsonl');
+    return this.readLog<EngineEvent>('events');
   }
 
+  /** 本机方式下的 worktree 目录。 */
   get worktreePath(): string {
     return join(this.dir, 'worktree');
   }
 
   readWorktree(): WorktreeRecord | undefined {
-    return this.readOptional<WorktreeRecord>('worktree.json');
+    return this.read('worktree') as WorktreeRecord | undefined;
   }
 
   writeWorktree(record: WorktreeRecord): void {
-    this.writeJson('worktree.json', record);
+    this.write('worktree', record);
   }
 
   readSandbox(): SandboxRecord | undefined {
-    return this.readOptional<SandboxRecord>('sandbox.json');
+    return this.read('sandbox') as SandboxRecord | undefined;
   }
 
   writeSandbox(record: SandboxRecord): void {
-    this.writeJson('sandbox.json', record);
+    this.write('sandbox', record);
   }
 
   clearSandbox(): void {
-    rmSync(join(this.dir, 'sandbox.json'), { force: true });
+    this.remove('sandbox');
   }
 
   readCompletedTasks(): CompletedTask[] {
-    return this.readOptional<CompletedTask[]>('completed-tasks.json') ?? [];
+    return (this.read('completed-tasks') as CompletedTask[] | undefined) ?? [];
   }
 
   writeCompletedTasks(tasks: CompletedTask[]): void {
-    this.writeJson('completed-tasks.json', tasks);
+    this.write('completed-tasks', tasks);
   }
 
   readRounds(): VerificationRound[] {
-    return this.readOptional<VerificationRound[]>('rounds.json') ?? [];
+    return (this.read('rounds') as VerificationRound[] | undefined) ?? [];
   }
 
   writeRounds(rounds: VerificationRound[]): void {
-    this.writeJson('rounds.json', rounds);
+    this.write('rounds', rounds);
   }
 
-  hasDocument(name: DocumentName): boolean {
-    return existsSync(join(this.dir, 'documents', `${name}.json`));
-  }
-
-  /** 写入报告，返回文件路径。 */
+  /** 写入报告，返回位置。 */
   writeReport(json: unknown, markdown: string): string {
-    this.writeJson('report.json', json);
-    const path = join(this.dir, 'report.md');
-    writeFileSync(`${path}.tmp`, markdown);
-    renameSync(`${path}.tmp`, path);
-    return path;
+    this.write('report', json);
+    this.write('report.md', markdown);
+    return this.locate('report.md');
   }
 
   readReport(): string | undefined {
-    const path = join(this.dir, 'report.md');
-    return existsSync(path) ? readFileSync(path, 'utf8') : undefined;
+    return this.read('report.md') as string | undefined;
+  }
+
+  readCheckpoint(): RoleCheckpoint | undefined {
+    return this.read('checkpoint') as RoleCheckpoint | undefined;
+  }
+
+  writeCheckpoint(checkpoint: RoleCheckpoint): void {
+    this.write('checkpoint', checkpoint);
+  }
+
+  /** 正在等用户决定的事。用户答复之前，这个任务不会继续。 */
+  readPause(): PauseRequest | undefined {
+    return this.read('pause') as PauseRequest | undefined;
+  }
+
+  writePause(request: PauseRequest): void {
+    this.write('pause', request);
+  }
+
+  /** 记下用户对当前暂停的答复。先存决定再清除暂停，中途退出后重复调用也只会留下一份。 */
+  decide(answer: StoredDecision['answer']): void {
+    const pause = this.readPause();
+    if (!pause) return;
+    const { requestId: _, ...request } = pause;
+    this.write('decisions', [...this.readDecisions().filter(d => d.key !== request.key), { ...request, answer }]);
+    this.remove('pause');
+  }
+
+  readDecisions(): StoredDecision[] {
+    return (this.read('decisions') as StoredDecision[] | undefined) ?? [];
+  }
+
+  /**
+   * 取出一个决定，每个决定只能用一次。
+   * 复核例外：复核被打断后会从头重来，同一条日志的复核不应该再问一遍。
+   */
+  takeDecision(key: string): StoredDecision['answer'] | undefined {
+    const decisions = this.readDecisions();
+    const found = decisions.find(d => d.key === key);
+    if (found && !found.approval?.recheckOf) this.write('decisions', decisions.filter(d => d !== found));
+    return found?.answer;
   }
 
   readBudget(): { limits: BudgetLimits; warned: boolean } | undefined {
-    return this.readOptional('budget.json');
+    return this.read('budget') as { limits: BudgetLimits; warned: boolean } | undefined;
   }
 
   writeBudget(state: { limits: BudgetLimits; warned: boolean }): void {
-    this.writeJson('budget.json', state);
-  }
-
-  /** 删除占空间的工作目录和依赖缓存，保留文档、日志和报告。 */
-  removeWorkFiles(): void {
-    for (const name of ['worktree', 'home']) rmSync(join(this.dir, name), { recursive: true, force: true });
+    this.write('budget', state);
   }
 
   appendCommand(record: Omit<CommandRecord, 'id'>): CommandRecord {
     const full = { id: `cmd-${String(this.readCommands().length + 1).padStart(3, '0')}`, ...record };
-    this.appendLine('commands.jsonl', full);
+    this.append('commands', full);
     return full;
   }
 
   readCommands(): CommandRecord[] {
-    return this.readLines<CommandRecord>('commands.jsonl');
+    return this.readLog<CommandRecord>('commands');
   }
 
   isApproved(command: string): boolean {
-    return (this.readOptional<string[]>('approvals.json') ?? []).includes(command);
+    return this.approvedCommands().includes(command);
   }
 
   rememberApproval(command: string): void {
-    this.writeJson('approvals.json', [...(this.readOptional<string[]>('approvals.json') ?? []), command]);
+    this.write('approvals', [...this.approvedCommands(), command]);
+  }
+
+  private approvedCommands(): string[] {
+    return (this.read('approvals') as string[] | undefined) ?? [];
   }
 
   /** 到目前为止的累计用量。只要有一次调用没有价格，总费用就是未知。 */
@@ -306,81 +345,5 @@ export class TaskStore {
       cost = cost === undefined || e.cost === undefined ? undefined : cost + e.cost;
     }
     return { tokens, cost };
-  }
-
-  /** 是否有活着的进程正在处理这个任务。 */
-  isLocked(): boolean {
-    const path = join(this.dir, 'lock');
-    if (!existsSync(path)) return false;
-    const pid = Number(readFileSync(path, 'utf8'));
-    return Number.isInteger(pid) && pid > 0 && processExists(pid);
-  }
-
-  /** 取得任务锁，返回释放函数。防止两个终端同时推进同一个任务。 */
-  lock(): () => void {
-    const path = join(this.dir, 'lock');
-    for (let attempt = 0; attempt < 2; attempt++) {
-      try {
-        writeFileSync(path, String(process.pid), { flag: 'wx' });
-        return () => rmSync(path, { force: true });
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-        if (this.isLocked()) break;
-        rmSync(path, { force: true }); // 持有者已经退出，清掉残留的锁再试一次
-      }
-    }
-    throw new CrewError('TASK_LOCKED', this.id);
-  }
-
-  private appendLine(file: string, value: unknown): void {
-    const path = join(this.dir, file);
-    // 上次可能只写了半行就被强杀，先补一个换行，避免新内容接在残行后面一起作废。
-    const broken = existsSync(path) && !readFileSync(path, 'utf8').endsWith('\n');
-    appendFileSync(path, `${broken ? '\n' : ''}${JSON.stringify(value)}\n`);
-  }
-
-  private readLines<T>(file: string): T[] {
-    const path = join(this.dir, file);
-    if (!existsSync(path)) return [];
-    return readFileSync(path, 'utf8')
-      .split('\n')
-      .flatMap(line => {
-        // 强制结束进程可能留下写了一半的行，跳过即可。
-        try {
-          return [JSON.parse(line) as T];
-        } catch {
-          return [];
-        }
-      });
-  }
-
-  private readOptional<T>(file: string): T | undefined {
-    return existsSync(join(this.dir, file)) ? (this.readJson(file) as T) : undefined;
-  }
-
-  private readJson(file: string): unknown {
-    const path = join(this.dir, file);
-    try {
-      return JSON.parse(readFileSync(path, 'utf8'));
-    } catch {
-      throw new CrewError('STORE_CORRUPT', path);
-    }
-  }
-
-  /** 先写临时文件再改名，进程中途被杀也不会留下半个文件。 */
-  private writeJson(file: string, value: unknown): string {
-    const path = join(this.dir, file);
-    writeFileSync(`${path}.tmp`, JSON.stringify(value, null, 2) + '\n');
-    renameSync(`${path}.tmp`, path);
-    return path;
-  }
-}
-
-function processExists(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === 'EPERM';
   }
 }

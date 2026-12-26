@@ -41,6 +41,10 @@ export interface RunRoleOptions<D extends Record<string, Deliverable<unknown>>> 
   /** 除提交工具之外的工具，例如执行命令。 */
   tools?: Record<string, ToolAction<any, any, any, any, any>>;
   signal: AbortSignal;
+  /** 上次保存的对话。有它就接着做，否则从头开始。 */
+  resumeFrom?: { messages: unknown[]; failures: number };
+  /** 每次调用模型之前保存对话。 */
+  saveProgress: (progress: { messages: unknown[]; failures: number }) => void;
   /** 每次调用模型之前执行，抛错则停止工作。 */
   beforeModelCall: () => Promise<void>;
   mode: TaskMode;
@@ -83,8 +87,8 @@ export async function runRole<D extends Record<string, Deliverable<unknown>>>(op
   });
   agent.__setLogger(noopLogger);
 
-  const messages: ModelMessages = [user(`本次工作的输入（JSON）：\n${JSON.stringify(options.input, null, 2)}`)];
-  let failures = 0;
+  let messages: ModelMessages = (options.resumeFrom?.messages as ModelMessages | undefined) ?? [user(`本次工作的输入（JSON）：\n${JSON.stringify(options.input, null, 2)}`)];
+  let failures = options.resumeFrom?.failures ?? 0;
   let lastReason = '';
   const fail = (reason: string) => {
     failures += 1;
@@ -105,7 +109,8 @@ export async function runRole<D extends Record<string, Deliverable<unknown>>>(op
         maxSteps: MAX_STEPS,
         abortSignal: AbortSignal.any([options.signal, stop.signal]),
         modelSettings: { timeout: MODEL_TIMEOUT },
-        prepareStep: async () => {
+        prepareStep: async args => {
+          options.saveProgress({ messages: args.messages, failures });
           try {
             await options.beforeModelCall();
           } catch (error) {
@@ -148,7 +153,7 @@ export async function runRole<D extends Record<string, Deliverable<unknown>>>(op
     if (delivered) break;
     if (failures === failuresBefore) fail('没有提交工作成果');
     // 带上已有的对话，让它接着做，而不是从头再来。
-    messages.push(...((await stream.response).messages as ModelMessages), user(`还没有收到合格的交付：${lastReason}\n请用提交工具重新提交。`));
+    messages = [...(messages as unknown[]), ...((await stream.response).messages as ModelMessages), user(`还没有收到合格的交付：${lastReason}\n请用提交工具重新提交。`)] as ModelMessages;
   }
   if (!delivered) throw new CrewError('ROLE_FAILED', `${role}: ${lastReason}`);
   emit({ type: 'role_finished', role });

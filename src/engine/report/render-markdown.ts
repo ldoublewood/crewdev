@@ -29,6 +29,11 @@ export function renderMarkdown(report: Report, language: CrewConfig['language'])
     for (const c of disputed) out.push(`> - **${c.criterionId}** ${inline(c.description)}`, `>   - ${t.testerNotes}：${inline(c.notes)}`);
     out.push('');
   }
+  if (report.defects.length > 0) {
+    out.push(`> **⚠ ${t.defectsTitle}**`, '>');
+    for (const d of report.defects) out.push(`> - **${d.id}** ${t.defectStatuses[d.status]} ${code(`${d.file}:${d.line}`)} ${inline(d.summary)}`);
+    out.push('');
+  }
   if (report.tamperedFiles.length > 0) out.push(`> **⚠ ${t.tampered}**：${report.tamperedFiles.map(code).join('、')}`, '');
 
   if (report.unknownCommits.length > 0) {
@@ -61,6 +66,7 @@ export function renderMarkdown(report: Report, language: CrewConfig['language'])
       ...(c.objection ? [`${t.objection}：${inline(c.objection)}`, ''] : []),
       ...c.evidence.flatMap(evidence),
     ]),
+    ...report.defects.flatMap(d => [`### ${d.id}：${t.defectStatuses[d.status]}`, '', inline(d.summary), '', inline(d.reason), '', ...d.evidence.flatMap(evidence)]),
   ]);
 
   section(`3. ${t.changes}`, [

@@ -63,6 +63,18 @@ export interface CheckedCriterion {
   notes: string;
 }
 
+/** 测试员报告的、验收标准没有覆盖到的缺陷。 */
+export interface CheckedDefect {
+  id: string;
+  summary: string;
+  file: string;
+  line: number;
+  /** confirmed：程序重跑命令复现了问题；unconfirmed：没有可用的证据。 */
+  status: 'confirmed' | 'unconfirmed';
+  reason: string;
+  evidence: string[];
+}
+
 /** 一轮验证。第 0 轮是首次验证，之后每轮先返工再验证。 */
 export interface VerificationRound {
   round: number;
@@ -76,6 +88,7 @@ export interface VerificationRound {
   tampered?: string[];
   /** 程序核对后的结果，有它才算这一轮结束。 */
   checked?: CheckedCriterion[];
+  defects?: CheckedDefect[];
 }
 
 /** 一条执行日志，由程序写入，模型无法修改。 */

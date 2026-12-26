@@ -81,11 +81,23 @@ const verificationShape = z.object({
       notes: z.string(),
     }),
   ),
+  defects: z
+    .array(
+      z.object({
+        summary: text.describe('输入、期望和实际结果'),
+        file: text,
+        line: z.number().int().min(1),
+        evidence: z.array(z.string()).describe('能复现问题的执行日志编号：命令断言正确的行为，因此以非 0 退出'),
+      }),
+    )
+    .max(5)
+    .default([])
+    .describe('验收标准没有覆盖到、但你确认存在的缺陷，尤其是改动破坏了已有行为'),
   risks: z
     .array(z.object({ file: text, line: z.number().int().min(1), reason: text }))
     .max(5)
     .default([])
-    .describe('最值得人工查看的几处代码，行号以当前文件为准'),
+    .describe('最值得人工查看的几处代码，行号以当前文件为准；已确认的缺陷不要写在这里'),
   notVerified: z.array(text).default([]).describe('验收标准之外，你没有验证但用户应该知道的内容'),
 });
 export type Verification = z.infer<typeof verificationShape>;

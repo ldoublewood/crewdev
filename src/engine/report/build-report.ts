@@ -4,7 +4,8 @@ import { designSchemaFor, requirementsSchema, type Design, type Requirements } f
 import { evidenceProblem } from '../execution/command-policy.js';
 import { sayIn } from '../language.js';
 import type { FileChange, Worktree } from '../git/worktree.js';
-import type { CheckedCriterion, CommandRecord, TaskStore } from '../store/task-store.js';
+import { failuresOf } from '../workflow/crew-workflow.js';
+import type { CheckedCriterion, CheckedDefect, CommandRecord, TaskStore } from '../store/task-store.js';
 import { conclude, type Verdict, type VerdictReason } from '../verification/conclusion.js';
 import { isTestFile } from '../verification/test-files.js';
 import { findTestCommandChange, findWeakenedTests, type FileVersion, type Weakening } from '../verification/test-weakening.js';
@@ -34,6 +35,8 @@ export interface Report {
   conclusion: { verdict: Verdict; reason: VerdictReason; error?: string };
   /** objection 是工程师对标准的异议，未经核实。 */
   criteria: (CheckedCriterion & { description: string; objection?: string })[];
+  /** 验收标准没有覆盖到的缺陷，只含最后一轮仍然存在的。 */
+  defects: CheckedDefect[];
   weakenedTests: Weakening[];
   tamperedFiles: string[];
   /** 按目的归类的改动。说明来自工程师，文件列表来自 Git。 */
@@ -74,6 +77,7 @@ export async function buildReport({ store, worktree, config, error }: ReportInpu
     return { description, objection, ...(checked ?? { criterionId: id, status: 'unverified' as const, reason: say('流程在验证完成之前停止', 'the flow stopped before verification finished'), evidence: [], notes: '' }) };
   });
 
+  const defects = last?.defects ?? [];
   const weakenedTests = await detectWeakening(worktree, base, head, rounds.flatMap(r => r.testCommit ?? []));
   const tamperedFiles = [...new Set(rounds.flatMap(r => r.tampered ?? []))];
   const commits = await worktree.commits();
@@ -88,7 +92,7 @@ export async function buildReport({ store, worktree, config, error }: ReportInpu
   }
   for (const { fix, testCommit, round, checked } of rounds) {
     if (fix) {
-      const fixed = (rounds[round - 1]?.checked ?? []).filter(c => c.status === 'failed').map(c => c.criterionId);
+      const fixed = failuresOf(rounds[round - 1]!).map(f => f.criterionId);
       changes.push({ purpose: say(`返工 ${round}：${fixed.join('、')}`, `Rework ${round}: ${fixed.join(', ')}`), explanation: fix.summary, commit: fix.commit, files: await filesOf(fix.commit) });
     }
     if (testCommit) changes.push({ purpose: say('测试员新增测试', 'Tests added by the tester'), explanation: checked ? '' : say('尚未核对', 'Not checked yet'), commit: testCommit, files: await filesOf(testCommit) });
@@ -106,10 +110,11 @@ export async function buildReport({ store, worktree, config, error }: ReportInpu
     base,
     head,
     conclusion: {
-      ...conclude({ finished: error === undefined, criteria, weakenedTests: weakenedTests.length, tampered: tamperedFiles.length > 0, unknownCommits: unknownCommits.length, commits: commits.length }),
+      ...conclude({ finished: error === undefined, criteria, confirmedDefects: defects.filter(d => d.status === 'confirmed').length, unconfirmedDefects: defects.filter(d => d.status === 'unconfirmed').length, weakenedTests: weakenedTests.length, tampered: tamperedFiles.length > 0, unknownCommits: unknownCommits.length, commits: commits.length }),
       ...(error === undefined ? {} : { error }),
     },
     criteria,
+    defects,
     weakenedTests,
     tamperedFiles,
     changes,

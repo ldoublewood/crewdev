@@ -32,7 +32,7 @@ export type EngineEventBody =
   /** 第 0 轮是首次验证，之后每轮先返工再验证。 */
   | { type: 'rework_started'; round: number; maxRounds: number; criteria: string[] }
   | { type: 'recheck_started'; round: number }
-  | { type: 'review_finished'; round: number; passed: number; failed: number; unverified: number; disputed: number }
+  | { type: 'review_finished'; round: number; passed: number; failed: number; unverified: number; disputed: number; defects: number }
   /** 用量达到上限的 80%。 */
   | { type: 'budget_warning'; status: BudgetStatus }
   /** 达到上限，等待 answerBudget。 */

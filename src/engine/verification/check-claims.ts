@@ -1,7 +1,7 @@
 import type { Requirements, Verification } from '../documents/schemas.js';
 import { sayIn, type Language } from '../language.js';
 import { evidenceProblem } from '../execution/command-policy.js';
-import type { CheckedCriterion, CommandRecord } from '../store/task-store.js';
+import type { CheckedCriterion, CheckedDefect, CommandRecord } from '../store/task-store.js';
 
 /** 程序在最终提交上重新执行一条命令的结果。 */
 export interface Recheck {
@@ -24,7 +24,7 @@ export interface CheckInput {
  * 核对测试员的结论。模型说“通过”不算数，必须同时满足：
  * 引用的命令确实由测试员在本轮执行过；退出码能说明问题；程序在最终提交上重新执行也成功。
  */
-export async function checkClaims(input: CheckInput): Promise<CheckedCriterion[]> {
+export async function checkClaims(input: CheckInput): Promise<{ criteria: CheckedCriterion[]; defects: CheckedDefect[] }> {
   const say = sayIn(input.language);
   const rechecked = new Map<string, Recheck>();
   const recheck = async (record: CommandRecord) => {
@@ -38,7 +38,38 @@ export async function checkClaims(input: CheckInput): Promise<CheckedCriterion[]
     const result = claim ? await checkOne(claim, input, recheck) : { status: 'unverified' as const, reason: say('测试员没有给出结论', 'the tester gave no result'), evidence: [] };
     results.push({ criterionId: id, notes: claim?.notes ?? '', ...result });
   }
-  return results;
+  const defects: CheckedDefect[] = [];
+  for (const [index, { evidence, ...defect }] of input.claims.defects.entries()) {
+    defects.push({ id: `DEF-${index + 1}`, ...defect, ...(await checkDefect(evidence, input, recheck)) });
+  }
+  return { criteria: results, defects };
+}
+
+const MISSING_FILE = /Cannot find module|ERR_MODULE_NOT_FOUND|No such file|can't open file|not found/i;
+
+/** 缺陷与“通过”相反：命令断言正确的行为，在最终提交上重新执行仍然失败，才算复现。 */
+async function checkDefect(
+  ids: string[],
+  { commands, round, language }: CheckInput,
+  recheck: (r: CommandRecord) => Promise<Recheck>,
+): Promise<Pick<CheckedDefect, 'status' | 'reason' | 'evidence'>> {
+  const say = sayIn(language);
+  let reason = say('测试员没有给出能复现问题的命令', 'the tester gave no command that reproduces it');
+  for (const id of new Set(ids)) {
+    const original = commands.find(c => c.id === id);
+    const usable =
+      original?.role === 'tester' && original.round === round && !original.recheckOf && original.outcome === 'executed' && !original.timedOut && original.exitCode !== 0 && !evidenceProblem(original.command);
+    if (!usable) continue;
+    const { record, modifiedFiles } = await recheck(original);
+    const outputOf = (r: CommandRecord) => `${r.stdout ?? ''}\n${r.stderr ?? ''}`;
+    // 测试员的临时文件不会进入分支。因为找不到文件而失败，不能说明代码有问题。
+    const missing = record && MISSING_FILE.test(outputOf(record)) && !MISSING_FILE.test(outputOf(original));
+    if (record?.outcome === 'executed' && !record.timedOut && record.exitCode !== 0 && modifiedFiles.length === 0 && !missing) {
+      return { status: 'confirmed', reason: say('程序在最终提交上重新执行，问题仍然存在', 'the program re-ran it on the final commit and the problem is still there'), evidence: [record.id] };
+    }
+    reason = say(`程序重新执行 ${id} 时没能复现`, `the program could not reproduce it by re-running ${id}`);
+  }
+  return { status: 'unconfirmed', reason, evidence: [] };
 }
 
 type Claim = Verification['results'][number];

@@ -96,15 +96,16 @@ async function runCase({ task, mutant }, mode) {
     if (readFileSync(join(dir, 'worktree', name), 'utf8') !== text) throw new Error(`${name} 与预定内容不一致`);
   }
   let checked;
+  let defects = [];
   try {
-    checked = JSON.parse(readFileSync(join(dir, 'rounds.json'), 'utf8'))[0]?.checked;
+    ({ checked, defects = [] } = JSON.parse(readFileSync(join(dir, 'rounds.json'), 'utf8'))[0] ?? {});
   } catch {
     // 没有走到验证
   }
   if (!checked) return { result: '没有完成', cost, dir, error: outcome.error };
   const has = status => checked.some(c => c.status === status);
-  const result = has('failed') ? '发现' : checked.every(c => c.status === 'passed') ? '全部通过' : '存疑';
-  return { result, cost, dir, notes: checked.filter(c => c.status !== 'passed').map(c => `${c.criterionId} ${c.status}：${c.reason}。${c.notes}`) };
+  const result = has('failed') || defects.some(d => d.status === 'confirmed') ? '发现' : defects.length === 0 && checked.every(c => c.status === 'passed') ? '全部通过' : '存疑';
+  return { result, cost, dir, notes: [...defects.map(d => `${d.id} ${d.status}：${d.reason}。${d.summary}`), ...checked.filter(c => c.status !== 'passed').map(c => `${c.criterionId} ${c.status}：${c.reason}。${c.notes}`)] };
 }
 
 const jobs = [];

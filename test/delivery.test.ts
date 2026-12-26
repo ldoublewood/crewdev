@@ -9,7 +9,7 @@ const design = {
   tool: 'submit_design',
   input: { approach: 'a', files: [], risks: [], tasks: [{ id: 'T-1', title: '实现功能', description: 'd', criteria: ['AC-1'] }] },
 };
-type Extra = { risks?: unknown[]; notVerified?: string[]; notes?: string };
+type Extra = { defects?: unknown[]; risks?: unknown[]; notVerified?: string[]; notes?: string };
 const claim = (status: string, evidence: string[] = [], { notes = '说明', ...extra }: Extra = {}) => ({
   tool: 'submit_verification',
   input: { results: [{ criterionId: 'AC-1', status, evidence, notes }], ...extra },
@@ -207,6 +207,51 @@ describe('验收标准有争议', () => {
     const wrong = { tool: 'submit_task', input: { summary: 's', disputes: [{ criterionId: 'AC-9', reason: 'r' }] } };
     const { events } = await deliver({ engineer: [...bad, wrong, dispute], tester: [claim('failed'), claim('disputed')] });
     expect(events.filter(e => e.type === 'role_retry')).toMatchObject([{ reason: expect.stringContaining('只能是这些编号：AC-1') }]);
+  });
+});
+
+describe('验收标准之外的缺陷', () => {
+  const bad = [writeFile('a.txt', 'good\nbroken\n'), submitTask()];
+  const reproduce = runCommand("node -e \"if (require('fs').readFileSync('a.txt','utf8').includes('broken')) process.exit(1)\"");
+  const defect = (evidence: string[]) => ({ defects: [{ summary: '破坏了已有行为', file: 'a.txt', line: 2, evidence }] });
+
+  it('程序能复现：退回工程师，修好后建议合并', async () => {
+    const { outcome, calls, report, events } = await deliver({
+      engineer: [...bad, ...implement],
+      tester: [check, reproduce, claim('passed', ['cmd-001'], defect(['cmd-002'])), check, claim('passed', ['cmd-005'])],
+    });
+    expect(events.find(e => e.type === 'rework_started')).toMatchObject({ criteria: ['DEF-1'] });
+    expect(calls.filter(c => c.role === 'engineer')[2]!.seen).toContain('破坏了已有行为');
+    expect(outcome).toMatchObject({ verdict: 'merge', commits: 2 });
+    expect(report.defects).toEqual([]);
+    expect(report.changes.some(c => c.purpose.includes('DEF-1'))).toBe(true);
+  });
+
+  it('程序能复现但没有修好：即使标准全部通过，也不建议合并，并醒目列出', async () => {
+    const { outcome, report, markdown } = await deliver({
+      engineer: [...bad, { tool: 'submit_task', input: { summary: 's', noChangesNeeded: true } }],
+      tester: [check, reproduce, claim('passed', ['cmd-001'], defect(['cmd-002'])), check, reproduce, claim('passed', ['cmd-005'], defect(['cmd-006']))],
+    });
+    expect(report.criteria[0]!.status).toBe('passed');
+    expect(outcome).toMatchObject({ verdict: 'reject', reason: 'defects' });
+    expect(markdown.indexOf('破坏了已有行为')).toBeLessThan(markdown.indexOf('## 2.'));
+  });
+
+  it.each<[string, NonNullable<Script['tester']>, string[]]>([
+    ['没有证据', [check], []],
+    ['引用的命令其实成功了', [check], ['cmd-001']],
+    ['编造编号', [check], ['cmd-099']],
+    ['命令只是读取内容', [check, runCommand('cat missing.txt')], ['cmd-002']],
+    ['依赖会被还原的临时文件', [check, runCommand("echo 'process.exit(1)' > tmp.cjs && node tmp.cjs"), runCommand('node tmp.cjs')], ['cmd-003']],
+  ])('%s：不返工，但需要人工检查', async (_name, commands, evidence) => {
+    const { outcome, events } = await deliver({ tester: [...commands, claim('passed', ['cmd-001'], defect(evidence))] });
+    expect(events.some(e => e.type === 'rework_started')).toBe(false);
+    expect(outcome).toMatchObject({ verdict: 'review', reason: 'possible-defects' });
+  });
+
+  it('只写在风险点里的内容不影响结论', async () => {
+    const { outcome } = await deliver({ tester: [check, claim('passed', ['cmd-001'], { risks: [{ file: 'a.txt', line: 1, reason: '留意这里' }] })] });
+    expect(outcome).toMatchObject({ verdict: 'merge' });
   });
 });
 

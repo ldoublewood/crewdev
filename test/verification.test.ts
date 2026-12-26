@@ -69,13 +69,15 @@ it('按命名习惯识别测试文件', () => {
 
 describe('结论规则', () => {
   const passed = { status: 'passed' as const };
-  const base: ConclusionInput = { finished: true, criteria: [passed], weakenedTests: 0, tampered: false, unknownCommits: 0, commits: 1 };
+  const base: ConclusionInput = { finished: true, criteria: [passed], confirmedDefects: 0, unconfirmedDefects: 0, weakenedTests: 0, tampered: false, unknownCommits: 0, commits: 1 };
   it.each<[string, Partial<ConclusionInput>, string, string]>([
     ['全部通过', {}, 'merge', 'all-passed'],
     ['任一失败', { criteria: [passed, { status: 'failed' }, { status: 'unverified' }] }, 'reject', 'failed'],
     ['任一未验证', { criteria: [passed, { status: 'unverified' }] }, 'review', 'unverified'],
     ['标准有争议', { criteria: [passed, { status: 'disputed' }] }, 'review', 'disputed'],
     ['有争议也不能掩盖失败', { criteria: [{ status: 'failed' }, { status: 'disputed' }] }, 'reject', 'failed'],
+    ['标准之外有已复现的缺陷', { confirmedDefects: 1 }, 'reject', 'defects'],
+    ['标准之外有没能复现的缺陷', { unconfirmedDefects: 1 }, 'review', 'possible-defects'],
     ['没有标准', { criteria: [] }, 'review', 'unverified'],
     ['没有完成', { finished: false }, 'reject', 'incomplete'],
     ['测试被削弱', { weakenedTests: 1 }, 'review', 'weakened'],

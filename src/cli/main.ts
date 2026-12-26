@@ -191,7 +191,7 @@ function showEvent(event: EngineEvent, config: CrewConfig, m: Messages): void {
     case 'recheck_started':
       return p.log.step(m.recheck);
     case 'review_finished':
-      return p.log.info(m.reviewed(event.passed, event.failed, event.unverified, event.disputed));
+      return p.log.info(m.reviewed(event.passed, event.failed, event.unverified, event.disputed, event.defects));
     case 'budget_warning':
     case 'budget_exceeded': {
       const { tokens, cost, limits } = event.status;

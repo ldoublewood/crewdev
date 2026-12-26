@@ -48,6 +48,16 @@ export interface WorkflowContext {
   emit: (event: EngineEventBody) => void;
 }
 
+type Failure = Pick<CheckedCriterion, 'criterionId' | 'reason' | 'notes' | 'evidence'>;
+
+/** 需要工程师处理的问题：失败的标准，以及程序已经复现的缺陷。 */
+export function failuresOf({ checked = [], defects = [] }: VerificationRound): Failure[] {
+  return [
+    ...checked.filter(c => c.status === 'failed'),
+    ...defects.filter(d => d.status === 'confirmed').map(d => ({ criterionId: d.id, reason: d.reason, notes: `${d.summary}（${d.file}:${d.line}）`, evidence: d.evidence })),
+  ];
+}
+
 export interface Workbench {
   worktree: Worktree;
   env: ExecutionEnvironment;
@@ -280,7 +290,7 @@ export function createCrewWorkflow(ctx: WorkflowContext) {
         let state = update({});
 
         if (round > 0 && !state.fix) {
-          const failures = (rounds[round - 1]!.checked ?? []).filter(c => c.status === 'failed');
+          const failures = failuresOf(rounds[round - 1]!);
           ctx.emit({ type: 'rework_started', round, maxRounds: MAX_REWORK, criteria: failures.map(f => f.criterionId) });
           state = update({ fix: await rework(round, failures, confirmed, plan) });
         }
@@ -330,7 +340,7 @@ export function createCrewWorkflow(ctx: WorkflowContext) {
           state = update({ testCommit, tampered: [...new Set([...(state.tampered ?? []), ...tampered])] });
 
           ctx.emit({ type: 'recheck_started', round });
-          const checked = await checkClaims({
+          const { criteria: checked, defects } = await checkClaims({
             requirements: confirmed,
             claims: state.claims!,
             commands: store.readCommands(),
@@ -344,14 +354,14 @@ export function createCrewWorkflow(ctx: WorkflowContext) {
             },
           });
           await worktree.discardChanges();
-          state = update({ checked });
+          state = update({ checked, defects });
           const count = (status: CheckedCriterion['status']) => checked.filter(c => c.status === status).length;
-          ctx.emit({ type: 'review_finished', round, passed: count('passed'), failed: count('failed'), unverified: count('unverified'), disputed: count('disputed') });
+          ctx.emit({ type: 'review_finished', round, passed: count('passed'), failed: count('failed'), unverified: count('unverified'), disputed: count('disputed'), defects: defects.length });
         }
 
         // 返工没有改动代码、问题却依旧，继续下去也不会有结果。
         const stuck = round > 0 && !state.fix?.commit;
-        const done = !state.checked!.some(c => c.status === 'failed') || stuck || round >= MAX_REWORK;
+        const done = failuresOf(state).length === 0 || stuck || round >= MAX_REWORK;
         if (done) {
           save('verification', state);
           return {};
@@ -361,7 +371,7 @@ export function createCrewWorkflow(ctx: WorkflowContext) {
   });
 
   /** 把测试员发现的问题交给工程师修复，返回修复提交。 */
-  const rework = async (round: number, failures: CheckedCriterion[], confirmed: Requirements, plan: Design) => {
+  const rework = async (round: number, failures: Failure[], confirmed: Requirements, plan: Design) => {
     const { worktree, env, runner } = await ctx.workbench();
     const step = `fix-${round}`;
     const title = `返工 ${round}：修复 ${failures.map(f => f.criterionId).join('、')}`;

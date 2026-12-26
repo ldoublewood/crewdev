@@ -6,7 +6,7 @@ import { createApp } from '../src/server/app.js';
 import { Database } from '../src/server/database.js';
 import { GitHub } from '../src/server/github.js';
 import { KeyVault } from '../src/server/key-vault.js';
-import type { FakeGitHub } from './fake-github.js';
+import type { LocalGitHub } from '../src/demo/local-github.js';
 
 export const ORIGIN = 'http://crew.test';
 export const masterKey = randomBytes(32);
@@ -41,7 +41,7 @@ export async function createDatabase() {
   };
 }
 
-export function createServer(db: Database, fake: FakeGitHub, { registration = { mode: 'closed', allowedLogins: ['alice', 'bob'] }, publicUrl = ORIGIN, webDir }: { registration?: Registration; publicUrl?: string; webDir?: string } = {}) {
+export function createServer(db: Database, fake: LocalGitHub, { registration = { mode: 'closed', allowedLogins: ['alice', 'bob'] }, publicUrl = ORIGIN, webDir }: { registration?: Registration; publicUrl?: string; webDir?: string } = {}) {
   const github = new GitHub(fake.options);
   const logs: string[] = [];
   const app = createApp({ db, accounts: new Accounts(db, registration), github, vault, publicUrl, webDir, installUrl: 'https://github.com/apps/test/installations/new', log: message => logs.push(message) });

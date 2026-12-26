@@ -6,7 +6,7 @@ import { serveStatic } from '@hono/node-server/serve-static';
 import { streamSSE } from 'hono/streaming';
 import { secureHeaders } from 'hono/secure-headers';
 import { z } from 'zod';
-import { configSchema, ROLES, TASK_MODES } from '../engine/config/config.js';
+import { configSchema, DEMO_MODEL, ROLES, TASK_MODES } from '../engine/config/config.js';
 import { checkResponse, userResponseSchema, type UserPrompt } from '../engine/prompts.js';
 import type { Report } from '../engine/report/build-report.js';
 import { newTaskId } from '../engine/store/file-task-store.js';
@@ -25,6 +25,8 @@ export interface AppOptions {
   publicUrl: string;
   /** 在 GitHub 上选择授权哪些仓库的页面。 */
   installUrl: string;
+  /** 演示模式：可以选用不需要密钥的模拟模型。 */
+  demo?: boolean;
   /** 网页文件所在的目录。没有时只提供接口。 */
   webDir?: string;
   log: (message: string) => void;
@@ -76,7 +78,7 @@ const answerSchemas = {
 const notFound = () => new ApiError(404, 'NOT_FOUND', '没有找到');
 
 /** 网页、命令行和以后的手机端共用的接口。 */
-export function createApp({ db, accounts, github, vault, publicUrl, installUrl, webDir, log }: AppOptions): Hono<Env> {
+export function createApp({ db, accounts, github, vault, publicUrl, installUrl, webDir, demo = false, log }: AppOptions): Hono<Env> {
   const origin = new URL(publicUrl).origin;
   const secure = origin.startsWith('https:');
   // __Host- 前缀让浏览器保证 cookie 只来自本站的加密连接。
@@ -158,7 +160,7 @@ export function createApp({ db, accounts, github, vault, publicUrl, installUrl, 
 
   app.get('/api/me', async c => {
     const [me] = await asUser(c, (query, userId) => query('select id, login from users where id = $1', [userId]));
-    return c.json({ ...me, providers: MODEL_PROVIDERS, pricedModels: Object.keys(MODEL_PRICES), installUrl });
+    return c.json({ ...me, providers: MODEL_PROVIDERS, pricedModels: [...Object.keys(MODEL_PRICES), ...(demo ? [DEMO_MODEL] : [])], installUrl, demo });
   });
 
   app.post('/api/device/approve', async c => {
@@ -208,7 +210,8 @@ export function createApp({ db, accounts, github, vault, publicUrl, installUrl, 
   app.post('/api/tasks', async c => {
     const input = newTask.parse(await json(c));
     const provider = providerOf(input.model);
-    if (input.budget?.maxCost && !(input.model in MODEL_PRICES)) throw new ApiError(400, 'NO_PRICE', `不知道 ${input.model} 的价格，无法限制费用。请不要设置费用上限，token 上限仍然有效`);
+    const scripted = demo && input.model === DEMO_MODEL;
+    if (input.budget?.maxCost && !scripted && !(input.model in MODEL_PRICES)) throw new ApiError(400, 'NO_PRICE', `不知道 ${input.model} 的价格，无法限制费用。请不要设置费用上限，token 上限仍然有效`);
     const config = configSchema.parse({
       pricing: { models: MODEL_PRICES },
       language: input.language,
@@ -220,7 +223,7 @@ export function createApp({ db, accounts, github, vault, publicUrl, installUrl, 
       const repository = await query('select 1 from repositories where user_id = $1 and id = $2 and authorized', [userId, input.repositoryId]);
       if (repository.length === 0) throw new ApiError(404, 'REPOSITORY_NOT_FOUND', '没有找到这个仓库，或者还没有授权');
       const key = await query('select provider from model_keys where user_id = $1 and provider = $2', [userId, provider]);
-      if (key.length === 0) throw new ApiError(400, 'MODEL_KEY_MISSING', `请先填写 ${provider} 的密钥`);
+      if (key.length === 0 && !scripted) throw new ApiError(400, 'MODEL_KEY_MISSING', `请先填写 ${provider} 的密钥`);
       await query('insert into tasks (id, user_id, repository_id, request, mode, config) values ($1, $2, $3, $4, $5, $6)', [id, userId, input.repositoryId, input.request, input.mode, JSON.stringify(config)]);
     });
     return c.json({ id }, 201);

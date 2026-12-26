@@ -2,9 +2,9 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createHash, createVerify, generateKeyPairSync, randomBytes } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import type { GitHubOptions } from '../src/server/github.js';
+import type { GitHubOptions } from '../server/github.js';
 
-interface FakeRepository {
+interface LocalRepository {
   id: number;
   installation: number;
   fullName: string;
@@ -16,12 +16,16 @@ interface FakeRepository {
   notGranted?: boolean;
 }
 
-/** 在本机模拟 GitHub，按官方文档检查签名、授权码和令牌范围，代码通过真实的 Git 协议提供。 */
-export async function startFakeGitHub() {
+/**
+ * 在本机模拟 GitHub，供自动测试和演示模式使用，正式的后台不会用到它。
+ * 按官方文档检查签名、授权码和令牌范围，代码通过真实的 Git 协议提供。
+ * viewer 是在浏览器里点“用 GitHub 登录”时的用户。
+ */
+export async function startLocalGitHub(viewer = 'alice') {
   const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048, publicKeyEncoding: { type: 'spki', format: 'pem' }, privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
-  const users: Record<string, number> = { alice: 101, bob: 102, mallory: 666 };
-  const repositories: FakeRepository[] = [];
-  const pulls: { repo: string; number: number; head: string; base: string; title: string; body: string }[] = [];
+  const users: Record<string, number> = { alice: 101, bob: 102, demo: 103, mallory: 666 };
+  const repositories: LocalRepository[] = [];
+  const pulls: PullRequestRecord[] = [];
   /** 让下一次创建合并请求在成功之后断开，模拟结果丢失。 */
   const faults = { dropNextPull: false, rejectPulls: false };
   const codes = new Map<string, { login: string; challenge: string }>();
@@ -40,10 +44,10 @@ export async function startFakeGitHub() {
     const body = chunks.length > 0 ? (JSON.parse(Buffer.concat(chunks).toString()) as Record<string, any>) : {};
     const bearer = request.headers.authorization?.replace('Bearer ', '') ?? '';
 
-    // 在浏览器里打开的授权页：当作用户 alice 点了同意。
+    // 在浏览器里打开的授权页：当作用户已经点了同意。
     if (url.pathname === '/login/oauth/authorize') {
       const callback = new URL(url.searchParams.get('redirect_uri')!);
-      response.writeHead(302, { location: callback.origin + authorize(url.href, 'alice') }).end();
+      response.writeHead(302, { location: callback.origin + authorize(url.href, viewer) }).end();
       return;
     }
     if (url.pathname === '/login/oauth/access_token') {
@@ -54,6 +58,13 @@ export async function startFakeGitHub() {
       const token = `ghu_${randomBytes(20).toString('hex')}`;
       userTokens.set(token, code.login);
       return reply(response, 200, { access_token: token });
+    }
+    const shown = pulls.find(p => url.pathname === `/${p.repo}/pull/${p.number}`);
+    if (shown) {
+      const { path } = repositories.find(r => r.fullName === shown.repo)!;
+      const diff = spawnSync('git', ['diff', `${shown.base}...${shown.head}`], { cwd: path, encoding: 'utf8' }).stdout;
+      response.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'" }).end(pullPage(shown, diff));
+      return;
     }
     const install = url.pathname.match(/^\/app\/installations\/(\d+)\/access_tokens$/);
     if (install) {
@@ -170,10 +181,29 @@ export async function startFakeGitHub() {
     }),
   };
 }
-export type FakeGitHub = Awaited<ReturnType<typeof startFakeGitHub>>;
+export type LocalGitHub = Awaited<ReturnType<typeof startLocalGitHub>>;
 
-const describe = (r: FakeRepository) => ({ id: r.id, full_name: r.fullName, private: true });
+const describe = (r: LocalRepository) => ({ id: r.id, full_name: r.fullName, private: true });
 
 function reply(response: ServerResponse, status: number, body: unknown): void {
   response.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body));
+}
+
+interface PullRequestRecord {
+  repo: string;
+  number: number;
+  head: string;
+  base: string;
+  title: string;
+  body: string;
+}
+
+function pullPage(pull: PullRequestRecord, diff: string): string {
+  const escape = (text: string) => text.replace(/[&<>"]/g, c => `&#${c.charCodeAt(0)};`);
+  return `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>合并请求 #${pull.number}</title>
+<style>body{font:16px/1.7 system-ui,sans-serif;max-width:56rem;margin:2rem auto;padding:0 1rem}pre{background:#f3f5f8;padding:1rem;white-space:pre-wrap;overflow-wrap:anywhere}</style>
+<p><strong>这是本机模拟的 GitHub 页面，不是真实的 GitHub。</strong></p>
+<h1>${escape(pull.title)} #${pull.number}</h1>
+<p>${escape(pull.repo)}：请求把 <code>${escape(pull.head)}</code> 合并到 <code>${escape(pull.base)}</code></p>
+<pre>${escape(pull.body)}</pre><h2>代码改动</h2><pre>${escape(diff)}</pre></html>`;
 }

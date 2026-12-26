@@ -1,13 +1,15 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { api, type ModelKey, type Repository, type TaskSummary } from '../api.js';
+import { api, type Me, type ModelKey, type Repository, type TaskSummary } from '../api.js';
 import { navigate, useAction, useData } from '../hooks.js';
 import { ErrorText, formatTime, isFinished, Link, Status } from '../ui.js';
 
 const REFRESH_MS = 5000;
 /** 上次使用的模型和仓库，只保存在这台电脑上。 */
 const LAST = 'last-choice';
+/** 模拟模型只会完成这一个需求。 */
+const DEMO = { model: 'demo/scripted', request: '给 slugify 增加可选参数 maxLength：结果超过这个长度时截断，并且不能以连字符结尾。不传时行为不变。' };
 
-export function TasksPage({ pricedModels }: { pricedModels: string[] }) {
+export function TasksPage({ me }: { me: Me }) {
   const { data: tasks, error, reload } = useData<TaskSummary[]>('/api/tasks');
   const active = tasks?.some(task => !isFinished(task.status));
   useEffect(() => {
@@ -17,7 +19,7 @@ export function TasksPage({ pricedModels }: { pricedModels: string[] }) {
   }, [active, reload]);
   return (
     <>
-      <NewTask pricedModels={pricedModels} />
+      <NewTask me={me} />
       <h2>任务</h2>
       <ErrorText>{error}</ErrorText>
       {tasks?.length === 0 && <p>还没有任务。在上面写下第一个需求。</p>}
@@ -37,18 +39,18 @@ export function TasksPage({ pricedModels }: { pricedModels: string[] }) {
   );
 }
 
-function NewTask({ pricedModels }: { pricedModels: string[] }) {
+function NewTask({ me }: { me: Me }) {
   const { data: repositories } = useData<Repository[]>('/api/repositories');
   const { data: keys } = useData<ModelKey[]>('/api/model-keys');
   const last = JSON.parse(localStorage.getItem(LAST) ?? '{}') as { repositoryId?: string; model?: string };
-  const [request, setRequest] = useState('');
+  const [request, setRequest] = useState(me.demo ? DEMO.request : '');
   const [repositoryId, setRepositoryId] = useState(last.repositoryId ?? '');
-  const [model, setModel] = useState(last.model ?? 'deepseek/deepseek-v4-flash');
+  const [model, setModel] = useState(last.model ?? (me.demo ? DEMO.model : 'deepseek/deepseek-v4-flash'));
   const [full, setFull] = useState(false);
   const [maxCost, setMaxCost] = useState('1');
   const { busy, error, run } = useAction();
   if (!repositories || !keys) return null;
-  if (repositories.length === 0 || keys.length === 0) {
+  if (repositories.length === 0 || (keys.length === 0 && !me.demo)) {
     return (
       <div className="your-turn">
         <h1>开始之前</h1>
@@ -61,7 +63,7 @@ function NewTask({ pricedModels }: { pricedModels: string[] }) {
     );
   }
   const selected = repositories.some(r => r.id === repositoryId) ? repositoryId : repositories.length === 1 ? repositories[0]!.id : '';
-  const priced = pricedModels.includes(model);
+  const priced = me.pricedModels.includes(model);
   const submit = (event: FormEvent) => {
     event.preventDefault();
     void run(async () => {
@@ -82,6 +84,7 @@ function NewTask({ pricedModels }: { pricedModels: string[] }) {
         <button type="submit" className="primary" disabled={busy}>开始任务</button>
       </div>
       <label className="check"><input type="checkbox" checked={full} onChange={e => setFull(e.target.checked)} />加入架构师，动手前先确认方案（费用约两倍，适合较大的改动）</label>
+      {me.demo && model === DEMO.model && <p className="hint">模拟模型不理解需求，写什么都只会完成上面这一件事，不花钱。想看真实效果，请先在“密钥和仓库”页面填写密钥，再把模型改成 deepseek/deepseek-v4-flash。</p>}
       {!priced && <p className="hint">我们不知道这个模型的价格，所以不能按费用限制，只会在用到 200 万 token 时停下来问你。</p>}
       <p className="hint">云端从 GitHub 上的默认分支开始，看不到你本机没有推送的改动。</p>
       <ErrorText>{error}</ErrorText>

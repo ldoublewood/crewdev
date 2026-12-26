@@ -11,7 +11,7 @@ import { createDemoModel, toolCallStream } from '../src/engine/models/demo-model
 import { Worker, type WorkerOptions } from '../src/server/worker.js';
 import { git, goodRequirements, makeRepo, type Script } from '../test/helpers.js';
 import { destroyAll, docker } from '../test-sandbox/providers.js';
-import { startFakeGitHub } from './fake-github.js';
+import { startLocalGitHub } from '../src/demo/local-github.js';
 import { createDatabase, createServer, vault } from './helpers.js';
 
 export const USER_KEY = 'sk-user-secret-0123456789abcdef';
@@ -20,7 +20,7 @@ export const claim = (status: string, evidence: string[] = []) => ({ tool: 'subm
 
 /** 一整套后台：数据库、模拟的 GitHub、接口、真实的 Docker 沙箱，和一个已登录并填好密钥的用户。 */
 export async function startStack() {
-  const [database, fake] = await Promise.all([createDatabase(), startFakeGitHub()]);
+  const [database, fake] = await Promise.all([createDatabase(), startLocalGitHub()]);
   const { db } = database;
   const dataDir = mkdtempSync(join(tmpdir(), 'crew-server-'));
   const progress = new PostgresStore({ id: 'test', pool: db.pool, schemaName: 'mastra' });

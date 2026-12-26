@@ -55,7 +55,7 @@ export interface ServerConfig {
   parkAfterMs: number;
   registration: Registration;
   installUrl: string;
-  github: { appId: string; clientId: string; clientSecret: string; privateKey: string };
+  github: { appId: string; clientId: string; clientSecret: string; privateKey: string; webUrl?: string; apiUrl?: string };
   provider: SandboxProvider;
   /** 写日志前要去掉的内容。 */
   secrets: string[];

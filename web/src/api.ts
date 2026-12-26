@@ -9,6 +9,8 @@ export interface Me {
   /** 知道价格、因此可以限制费用的模型。 */
   pricedModels: string[];
   installUrl: string;
+  /** 演示模式：用模拟的 GitHub，可以不填密钥。 */
+  demo: boolean;
 }
 export interface Repository {
   id: string;

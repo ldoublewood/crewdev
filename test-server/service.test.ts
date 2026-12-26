@@ -8,16 +8,16 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { loadConfig } from '../src/server/config.js';
 import { userModels } from '../src/server/models.js';
 import { createSecretFilter } from '../src/server/redact.js';
-import { startFakeGitHub, type FakeGitHub } from './fake-github.js';
+import { startLocalGitHub, type LocalGitHub } from '../src/demo/local-github.js';
 import { createDatabase, masterKey } from './helpers.js';
 
 const root = join(import.meta.dirname, '..');
 const dir = mkdtempSync(join(tmpdir(), 'crew-service-'));
 let database: Awaited<ReturnType<typeof createDatabase>>;
-let fake: FakeGitHub;
+let fake: LocalGitHub;
 
 beforeAll(async () => {
-  [database, fake] = await Promise.all([createDatabase(), startFakeGitHub()]);
+  [database, fake] = await Promise.all([createDatabase(), startLocalGitHub()]);
   writeFileSync(join(dir, 'app.pem'), fake.options.privateKey);
 });
 afterAll(async () => {

@@ -1,17 +1,17 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { assertRegistrationIsSafe } from '../src/server/accounts.js';
-import { startFakeGitHub, type FakeGitHub } from './fake-github.js';
+import { startLocalGitHub, type LocalGitHub } from '../src/demo/local-github.js';
 import { createDatabase, createServer, ORIGIN, vault, type Client } from './helpers.js';
 
 let database: Awaited<ReturnType<typeof createDatabase>>;
-let fake: FakeGitHub;
+let fake: LocalGitHub;
 let server: ReturnType<typeof createServer>;
 let alice: Client;
 let bob: Client;
 const ALICE_KEY = 'sk-alice-0123456789abcdefWXYZ';
 
 beforeAll(async () => {
-  [database, fake] = await Promise.all([createDatabase(), startFakeGitHub()]);
+  [database, fake] = await Promise.all([createDatabase(), startLocalGitHub()]);
   fake.repositories.push(
     { id: 1, installation: 11, fullName: 'alice/app', path: '/nonexistent', access: { alice: 'admin' } },
     { id: 2, installation: 12, fullName: 'bob/app', path: '/nonexistent', access: { bob: 'admin' } },

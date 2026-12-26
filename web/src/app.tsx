@@ -50,6 +50,7 @@ export function App() {
         </nav>
         <span className="who">{me.login}<button type="button" className="quiet" onClick={() => void logOut()}>退出</button></span>
       </header>
+      {me.demo && <p className="demo-banner">演示模式：GitHub 是本机模拟的，模拟模型的回答是预先写好的。沙箱、测试、提交和程序复核都是真实执行的。</p>}
       <main className="page"><Page url={url} me={me} /></main>
     </>
   );
@@ -58,7 +59,7 @@ export function App() {
 function Page({ url, me }: { url: URL; me: Me }) {
   const taskId = url.pathname.match(/^\/tasks\/([\w-]+)$/)?.[1];
   if (taskId) return <TaskPage key={taskId} id={taskId} />;
-  if (url.pathname === '/') return <TasksPage pricedModels={me.pricedModels} />;
+  if (url.pathname === '/') return <TasksPage me={me} />;
   if (url.pathname === '/settings') return <SettingsPage me={me} />;
   if (url.pathname === '/device') return <DevicePage code={url.searchParams.get('code') ?? ''} />;
   return <><h1>没有这个页面</h1><p><Link href="/">回到任务列表</Link></p></>;

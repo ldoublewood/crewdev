@@ -2,10 +2,13 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { Hono, type Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
+import { serveStatic } from '@hono/node-server/serve-static';
+import { streamSSE } from 'hono/streaming';
 import { secureHeaders } from 'hono/secure-headers';
 import { z } from 'zod';
 import { configSchema, ROLES, TASK_MODES } from '../engine/config/config.js';
 import { checkResponse, userResponseSchema, type UserPrompt } from '../engine/prompts.js';
+import type { Report } from '../engine/report/build-report.js';
 import { newTaskId } from '../engine/store/file-task-store.js';
 import { SESSION_DAYS, type Accounts } from './accounts.js';
 import type { Database, Query } from './database.js';
@@ -20,6 +23,8 @@ export interface AppOptions {
   vault: KeyVault;
   /** 用户访问的网址，例如 https://example.com。 */
   publicUrl: string;
+  /** 网页文件所在的目录。没有时只提供接口。 */
+  webDir?: string;
   log: (message: string) => void;
 }
 
@@ -38,6 +43,9 @@ type Env = { Variables: { userId: string } };
 
 const MAX_BODY_BYTES = 1024 * 1024;
 const EVENTS_PER_PAGE = 500;
+const STREAM_MS = 10 * 60_000;
+const STREAM_POLL_MS = 1000;
+const KEEP_ALIVE_MS = 20_000;
 const DOCUMENTS = ['requirements', 'design', 'implementation', 'verification'] as const;
 
 const limits = z.strictObject({ maxCost: z.number().positive().nullable(), maxTokens: z.number().int().positive().nullable() });
@@ -66,7 +74,7 @@ const answerSchemas = {
 const notFound = () => new ApiError(404, 'NOT_FOUND', '没有找到');
 
 /** 网页、命令行和以后的手机端共用的接口。 */
-export function createApp({ db, accounts, github, vault, publicUrl, log }: AppOptions): Hono<Env> {
+export function createApp({ db, accounts, github, vault, publicUrl, webDir, log }: AppOptions): Hono<Env> {
   const origin = new URL(publicUrl).origin;
   const secure = origin.startsWith('https:');
   // __Host- 前缀让浏览器保证 cookie 只来自本站的加密连接。
@@ -75,7 +83,8 @@ export function createApp({ db, accounts, github, vault, publicUrl, log }: AppOp
   const redirectUri = `${origin}/auth/callback`;
 
   const app = new Hono<Env>();
-  app.use(secureHeaders());
+  // 网页只能加载本站的内容。即使模型写的文字里混进了脚本，浏览器也不会执行。
+  app.use(secureHeaders({ contentSecurityPolicy: { defaultSrc: ["'self'"], objectSrc: ["'none'"], baseUri: ["'none'"], formAction: ["'self'"], frameAncestors: ["'none'"] }, referrerPolicy: 'same-origin' }));
   app.use(bodyLimit({ maxSize: MAX_BODY_BYTES, onError: c => c.json({ error: { code: 'TOO_LARGE', message: '内容过大' } }, 413) }));
   app.onError((error, c) => {
     if (error instanceof ApiError) return c.json({ error: { code: error.code, message: error.message } }, error.status);
@@ -121,6 +130,13 @@ export function createApp({ db, accounts, github, vault, publicUrl, log }: AppOp
     return c.json({ ok: true });
   });
 
+  app.post('/auth/device', async c => {
+    const { deviceCode, userCode } = await accounts.startDevice();
+    return c.json({ deviceCode, userCode, url: `${origin}/device?code=${userCode}` });
+  });
+
+  app.post('/auth/device/token', async c => c.json(await accounts.redeemDevice(z.strictObject({ deviceCode: z.string().max(100) }).parse(await json(c)).deviceCode)));
+
   // —— 以下全部需要登录 ——
 
   app.use('/api/*', async (c, next) => {
@@ -139,7 +155,15 @@ export function createApp({ db, accounts, github, vault, publicUrl, log }: AppOp
 
   app.get('/api/me', async c => {
     const [me] = await asUser(c, (query, userId) => query('select id, login from users where id = $1', [userId]));
-    return c.json(me);
+    return c.json({ ...me, providers: MODEL_PROVIDERS });
+  });
+
+  app.post('/api/device/approve', async c => {
+    // 只能在网页上同意，已经泄露的命令行令牌不能用来再登录别的设备。
+    if (c.req.header('authorization')) throw new ApiError(403, 'BROWSER_ONLY', '请在网页上操作');
+    const { userCode } = z.strictObject({ userCode: z.string().max(20) }).parse(await json(c));
+    if (!(await accounts.approveDevice(c.get('userId'), userCode.trim().toUpperCase()))) throw new ApiError(404, 'CODE_EXPIRED', '代码不正确或已过期，请在命令行重新运行登录');
+    return c.json({ ok: true });
   });
 
   app.get('/api/repositories', async c =>
@@ -211,21 +235,54 @@ export function createApp({ db, accounts, github, vault, publicUrl, log }: AppOp
       return work(query, taskId, userId);
     });
 
-  app.get('/api/tasks/:id', async c => {
-    const body = await forTask(c, async (query, taskId) => {
-      const [task] = await query(`select ${TASK_COLUMNS} ${FROM_TASKS} where t.id = $1`, [taskId]);
-      const prompts = await query<{ id: string; kind: string; payload: string }>(`select id, kind, payload, created_at as "createdAt" from prompts where task_id = $1 and status = 'pending' order by created_at`, [taskId]);
-      return { ...task, prompts: prompts.map(p => ({ ...p, payload: JSON.parse(p.payload) as unknown })) };
-    });
-    return c.json(body);
+  const readTask = async (query: Query, taskId: string) => {
+    const [task] = await query(`select ${TASK_COLUMNS} ${FROM_TASKS} where t.id = $1`, [taskId]);
+    const prompts = await query<{ id: string; kind: string; payload: string }>(`select id, kind, payload, created_at as "createdAt" from prompts where task_id = $1 and status = 'pending' order by created_at`, [taskId]);
+    const [publication] = await query('select status, number, url, error from publications where task_id = $1', [taskId]);
+    return { ...task, prompts: prompts.map(p => ({ ...p, payload: JSON.parse(p.payload) as unknown })), publication: publication ?? null };
+  };
+  app.get('/api/tasks/:id', async c => c.json(await forTask(c, readTask)));
+
+  const readLog = async (query: Query, taskId: string, log: string, after: number) =>
+    (await query<{ seq: number; value: string }>('select seq, value from task_log where task_id = $1 and log = $2 and seq > $3 order by seq limit $4', [taskId, log, after, EVENTS_PER_PAGE])).map(({ seq, value }) => ({ seq, ...(JSON.parse(value) as object) }));
+
+  /**
+   * 实时进度。先补齐 after 之后的事件，再持续推送；任务状态或待处理事项变化时推送 task。
+   * 浏览器断线后会带上最后收到的序号自动重连。连接定期结束，让重连时重新检查登录状态。
+   */
+  app.get('/api/tasks/:id/stream', async c => {
+    let after = z.coerce.number().int().min(0).default(0).parse(c.req.header('last-event-id') || c.req.query('after'));
+    const poll = () => forTask(c, async (query, taskId) => ({ task: JSON.stringify(await readTask(query, taskId)), events: await readLog(query, taskId, 'events', after) }));
+    let next = await poll();
+    c.header('x-accel-buffering', 'no');
+    return streamSSE(c, async stream => {
+      const endsAt = Date.now() + STREAM_MS;
+      let lastTask = '';
+      let lastSent = Date.now();
+      while (!stream.aborted && Date.now() < endsAt) {
+        for (const event of next.events) {
+          after = event.seq;
+          await stream.writeSSE({ event: 'log', id: String(after), data: JSON.stringify(event) });
+        }
+        // 事件还没补完时先不发状态，免得界面先看到结果、后看到过程。
+        const caughtUp = next.events.length < EVENTS_PER_PAGE;
+        const changed = caughtUp && next.task !== lastTask;
+        if (changed) await stream.writeSSE({ event: 'task', data: (lastTask = next.task) });
+        // 长时间没有内容时发一个空行，避免中间的代理断开连接。
+        const idle = !changed && next.events.length === 0;
+        if (idle && Date.now() - lastSent > KEEP_ALIVE_MS) await stream.write(':\n\n');
+        if (!idle || Date.now() - lastSent > KEEP_ALIVE_MS) lastSent = Date.now();
+        if (caughtUp) await stream.sleep(STREAM_POLL_MS);
+        next = await poll();
+      }
+    }, async error => log(`推送进度中断：${error.message}`));
   });
 
   /** 从 after 之后的序号开始读取，客户端断线重连后用它补齐。 */
   const logRoute = (path: string, log: string) =>
     app.get(`/api/tasks/:id/${path}`, async c => {
       const after = z.coerce.number().int().min(0).default(0).parse(c.req.query('after'));
-      const rows = await forTask(c, (query, taskId) => query<{ seq: number; value: string }>('select seq, value from task_log where task_id = $1 and log = $2 and seq > $3 order by seq limit $4', [taskId, log, after, EVENTS_PER_PAGE]));
-      return c.json(rows.map(({ seq, value }) => ({ seq, ...(JSON.parse(value) as object) })));
+      return c.json(await forTask(c, (query, taskId) => readLog(query, taskId, log, after)));
     });
   logRoute('events', 'events');
   logRoute('commands', 'commands');
@@ -240,6 +297,7 @@ export function createApp({ db, accounts, github, vault, publicUrl, log }: AppOp
     return c.json((await readState(c, `documents/${name}`)) as object);
   });
   app.get('/api/tasks/:id/report', async c => c.text(String(await readState(c, 'report.md'))));
+  app.get('/api/tasks/:id/report.json', async c => c.json((await readState(c, 'report')) as object));
   app.get('/api/tasks/:id/patch', async c => c.text(String(await readState(c, 'patch'))));
 
   app.post('/api/tasks/:id/prompts/:promptId/answer', async c => {
@@ -261,6 +319,30 @@ export function createApp({ db, accounts, github, vault, publicUrl, log }: AppOp
     return c.json({ ok: true });
   });
 
+  /** 用户看过报告后同意推送。head 是报告对应的提交，用来确认用户看到的就是要推送的内容。 */
+  app.post('/api/tasks/:id/publish', async c => {
+    const body = await json(c);
+    await forTask(c, async (query, taskId, userId) => {
+      const { head } = z.strictObject({ head: z.string() }).parse(body);
+      const [row] = await query<{ status: string; value: string | null }>(`select t.status, s.value from tasks t left join task_state s on s.task_id = t.id and s.key = 'report' where t.id = $1`, [taskId]);
+      const report = row?.value ? (JSON.parse(row.value) as Report) : undefined;
+      if (row?.status !== 'completed' || !report) throw new ApiError(409, 'NOT_COMPLETED', '任务还没有完成');
+      if (report.head !== head) throw new ApiError(409, 'STALE_REPORT', '报告已经变化，请刷新后重新查看');
+      if (report.head === report.base) throw new ApiError(400, 'NO_CHANGES', '这个任务没有改动，不需要推送');
+      if (report.automationFiles.some(path => path.startsWith('.github/workflows/'))) {
+        throw new ApiError(400, 'WORKFLOW_FILES', '改动包含 GitHub Actions 配置。我们没有申请修改它的权限，请下载补丁，检查后自己应用');
+      }
+      const changed = await query(
+        `insert into publications (task_id, user_id) values ($1, $2)
+         on conflict (task_id) do update set status = 'pending', error = null where publications.status = 'failed' returning task_id`,
+        [taskId, userId],
+      );
+      if (changed.length === 0) throw new ApiError(409, 'ALREADY_HANDLED', '已经在推送，或者已经推送过了');
+      await query(`insert into audit_log (user_id, action, detail) values ($1, 'task.publish', $2)`, [userId, taskId]);
+    });
+    return c.json({ ok: true });
+  });
+
   /** 只登记取消请求，由工作进程停止模型调用并销毁沙箱。 */
   app.post('/api/tasks/:id/cancel', async c => {
     await forTask(c, async (query, taskId) => {
@@ -270,6 +352,15 @@ export function createApp({ db, accounts, github, vault, publicUrl, log }: AppOp
     return c.json({ ok: true });
   });
 
+  if (webDir) {
+    app.use('/assets/*', async (c, next) => {
+      await next();
+      if (c.res.ok) c.header('cache-control', 'public, max-age=31536000, immutable');
+    });
+    app.get('*', async (c, next) => (/^\/(api|auth)\//.test(c.req.path) ? c.notFound() : next()), serveStatic({ root: webDir }));
+    // 页面地址由网页自己处理，都返回同一个入口。
+    app.get('*', async (c, next) => (c.req.path.includes('.') ? c.notFound() : next()), serveStatic({ root: webDir, path: 'index.html' }));
+  }
   return app;
 }
 

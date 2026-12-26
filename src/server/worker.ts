@@ -6,6 +6,9 @@ import type { BudgetAnswer } from '../engine/budget/budget-guard.js';
 import { configSchema, type TaskMode } from '../engine/config/config.js';
 import { git } from '../engine/git/repository.js';
 import type { UserResponse } from '../engine/prompts.js';
+import type { Report } from '../engine/report/build-report.js';
+import { renderSummary } from '../engine/report/render-markdown.js';
+import type { WorktreeRecord } from '../engine/store/task-store.js';
 import { TaskRunner, type TaskOutcome } from '../engine/task-runner.js';
 import { SandboxBackend, type CodeSource } from '../sandbox/sandbox-backend.js';
 import { SandboxGoneError, type SandboxProvider } from '../sandbox/types.js';
@@ -20,7 +23,7 @@ export interface WorkerOptions {
   db: Database;
   /** 工作流进度的存储，所有任务共用。 */
   progress: PostgresStore;
-  github: Pick<GitHub, 'source'>;
+  github: Pick<GitHub, 'source' | 'publish'>;
   vault: KeyVault;
   provider: SandboxProvider;
   /** 存放可信仓库的目录，需要备份。 */
@@ -31,6 +34,8 @@ export interface WorkerOptions {
   leaseMs?: number;
   pollMs?: number;
   sweepMs?: number;
+  /** 等待用户超过这个时间就收起沙箱，默认 7 天。改动会保存下来，用户答复后重建环境继续。 */
+  parkAfterMs?: number;
   /** 后台自己的密钥，写日志前去掉。 */
   secrets?: string[];
   log?: (message: string) => void;
@@ -49,6 +54,13 @@ interface Claim {
   cancelRequested: boolean;
   user: GitHubUser;
   repository: { installationId: number; githubId: number; authorized: boolean };
+}
+
+interface OpenTask {
+  store: PgTaskStore;
+  backend: SandboxBackend;
+  keys: ReadonlyMap<string, string>;
+  redact: (text: string) => string;
 }
 
 type FinalStatus = 'completed' | 'failed' | 'cancelled';
@@ -70,7 +82,7 @@ export class Worker {
   private readonly filter: (text: string) => string;
   private timers: NodeJS.Timeout[] = [];
   private stopping = false;
-  private polling: Promise<unknown> = Promise.resolve();
+  private readonly polling = new Set<Promise<unknown>>();
 
   constructor(private readonly options: WorkerOptions) {
     this.leaseMs = options.leaseMs ?? 30_000;
@@ -84,19 +96,27 @@ export class Worker {
         setInterval(() => {
           if (busy) return;
           busy = true;
-          this.polling = work().catch(error => this.log('后台任务出错', error)).finally(() => (busy = false));
+          const run = work().catch(error => this.log('后台任务出错', error)).finally(() => {
+            busy = false;
+            this.polling.delete(run);
+          });
+          this.polling.add(run);
         }, ms),
       );
     };
     every(this.options.pollMs ?? 1000, () => this.fill());
-    every(this.options.sweepMs ?? 5 * 60_000, () => this.sweep());
+    every(this.options.pollMs ?? 1000, () => this.publishNext());
+    every(this.options.sweepMs ?? 5 * 60_000, async () => {
+      await this.parkIdle();
+      await this.sweep();
+    });
   }
 
   /** 安全停下：保存进度并交还任务，重启后会继续。 */
   async stop(): Promise<void> {
     this.stopping = true;
     this.timers.forEach(clearInterval);
-    await this.polling;
+    await Promise.all(this.polling);
     for (const task of this.active.values()) task.stop();
     await Promise.all([...this.active.values()].map(task => task.done));
   }
@@ -146,13 +166,72 @@ export class Worker {
     return removed;
   }
 
-  private async claim(): Promise<Claim | undefined> {
+  /** 收起等待太久的沙箱，返回处理的数量。 */
+  async parkIdle(): Promise<number> {
+    let count = 0;
+    while (!this.stopping) {
+      const claim = await this.claim('idle');
+      if (!claim) break;
+      count++;
+      await this.withTask(claim, {}, async ({ store, backend }) => {
+        await backend.park(store);
+        await store.flush();
+        // 只交还租约，任务仍在等待。用户可能正好在这时答复了，不能改动状态。
+        await this.options.db.asSystem(query => query('update tasks set lease_token = null, lease_until = null, crashes = 0 where id = $1 and lease_token = $2', [claim.id, claim.token]));
+      }).catch(error => this.log(`收起任务 ${claim.id} 的沙箱失败`, error));
+    }
+    return count;
+  }
+
+  /** 执行一个推送请求。中途退出后，租约到期会重新执行；已经完成的步骤不会重复。 */
+  async publishNext(): Promise<boolean> {
+    const { db, github } = this.options;
+    const [row] = await db.asSystem(query =>
+      query<{ task_id: string; title: string; report: string; worktree: string; language: string; github_user: string; login: string; installation_id: string; github_id: string; authorized: boolean }>(
+        `with next as (
+           select task_id from publications where status = 'pending' and (lease_until is null or lease_until < now())
+           order by created_at limit 1 for update skip locked
+         )
+         update publications p set lease_until = now() + interval '15 minutes'
+         from next, tasks t, users u, repositories r, task_state s, task_state w
+         where p.task_id = next.task_id and t.id = p.task_id and u.id = t.user_id and r.id = t.repository_id
+           and s.task_id = t.id and s.key = 'report' and w.task_id = t.id and w.key = 'worktree'
+         returning p.task_id, t.request as title, s.value as report, w.value as worktree, t.config::json ->> 'language' as language,
+           u.github_id as github_user, u.login, r.installation_id, r.github_id, r.authorized`,
+      ),
+    );
+    if (!row) return false;
+    let result: { status: 'published'; number: number; url: string; error: null } | { status: 'failed'; number: null; url: null; error: string };
+    try {
+      if (!row.authorized) throw new Error('仓库的授权已经撤销，请重新登录并授权');
+      const report = JSON.parse(row.report) as Report;
+      const { gitDir, branch } = JSON.parse(row.worktree) as WorktreeRecord;
+      const pull = await github.publish(
+        { installationId: Number(row.installation_id), githubId: Number(row.github_id) },
+        { id: Number(row.github_user), login: row.login },
+        // 推送报告对应的那个提交，而不是分支当前的位置。
+        { gitDir, branch, head: report.head, ...renderSummary(report, row.title, row.language === 'en' ? 'en' : 'zh') },
+      );
+      result = { status: 'published', ...pull, error: null };
+    } catch (error) {
+      this.log(`推送任务 ${row.task_id} 失败`, error);
+      result = { status: 'failed', number: null, url: null, error: this.filter(error instanceof Error ? error.message : String(error)) };
+    }
+    await db.asSystem(query => query('update publications set status = $2, number = $3, url = $4, error = $5, lease_until = null where task_id = $1', [row.task_id, result.status, result.number, result.url, result.error]));
+    return true;
+  }
+
+  private async claim(kind: 'work' | 'idle' = 'work'): Promise<Claim | undefined> {
     const token = randomUUID();
+    const wanted =
+      kind === 'work'
+        ? `(status in ('queued', 'preparing', 'running') or (status = 'waiting' and cancel_requested))`
+        : `status = 'waiting' and not cancel_requested and updated_at < now() - $3 * interval '1 millisecond' and exists (select 1 from task_state s where s.task_id = tasks.id and s.key = 'sandbox')`;
     return this.options.db.asSystem(async query => {
       const [row] = await query<{ id: string; user_id: string; request: string; mode: TaskMode; config: string; crashes: number; cancel_requested: boolean; github_user: string; login: string; installation_id: string; github_id: string; authorized: boolean }>(
         `with next as (
            select id from tasks
-           where (status in ('queued', 'preparing', 'running') or (status = 'waiting' and cancel_requested))
+           where ${wanted}
              and (lease_until is null or lease_until < now())
            order by queued_at limit 1 for update skip locked
          )
@@ -160,12 +239,13 @@ export class Worker {
            -- 上次的租约没有正常交还，说明那个进程失联了
            crashes = t.crashes + (t.lease_token is not null)::int,
            lease_token = $1, lease_until = now() + $2 * interval '1 millisecond',
-           status = case when t.status = 'queued' then 'preparing' else t.status end, updated_at = now()
+           status = case when t.status = 'queued' then 'preparing' else t.status end,
+           updated_at = case when t.status = 'waiting' then t.updated_at else now() end
          from next, users u, repositories r
          where t.id = next.id and u.id = t.user_id and r.id = t.repository_id
          returning t.id, t.user_id, t.request, t.mode, t.config, t.crashes, t.cancel_requested,
            u.github_id as github_user, u.login, r.installation_id, r.github_id, r.authorized`,
-        [token, this.leaseMs],
+        [token, this.leaseMs, ...(kind === 'idle' ? [this.options.parkAfterMs ?? 7 * 86_400_000] : [])],
       );
       if (!row) return undefined;
       return {
@@ -192,22 +272,32 @@ export class Worker {
       .finally(() => this.active.delete(claim.id));
   }
 
-  private async process(claim: Claim, control: { stop: () => void }): Promise<void> {
-    const { db, provider, github, progress } = this.options;
+  /** 打开任务并保持租约，直到 work 结束。租约失效或用户取消时调用 on 里的函数。 */
+  private async withTask(claim: Claim, on: { lost?: () => void; cancel?: () => void }, work: (task: OpenTask) => Promise<void>): Promise<void> {
+    const { db, provider, github } = this.options;
     const keys = await this.openKeys(claim.userId);
     const redact = createSecretFilter([...keys.values(), ...(this.options.secrets ?? [])]);
-    let interrupt = () => {};
-    const store = await PgTaskStore.open({ db, taskId: claim.id, userId: claim.userId, leaseToken: claim.token, tasksDir: join(this.options.dataDir, 'tasks'), redact, onLost: () => interrupt() });
+    const store = await PgTaskStore.open({ db, taskId: claim.id, userId: claim.userId, leaseToken: claim.token, tasksDir: join(this.options.dataDir, 'tasks'), redact, onLost: () => on.lost?.() });
+    const heartbeat = this.keepLease(claim, store, () => on.cancel?.());
+    try {
+      const backend = new SandboxBackend({ provider, source: this.checkedSource(claim, github), isOwner: () => this.ownsLease(claim) });
+      await work({ store, backend, keys, redact });
+    } finally {
+      clearInterval(heartbeat);
+    }
+  }
 
+  private async process(claim: Claim, control: { stop: () => void }): Promise<void> {
+    const { db, progress } = this.options;
+    let interrupt = () => {};
     let cancelled = claim.cancelRequested;
     let started = false;
     let halted = false;
-    const heartbeat = this.keepLease(claim, store, () => {
+    const onCancel = () => {
       cancelled = true;
       interrupt();
-    });
-    try {
-      const backend = new SandboxBackend({ provider, source: this.checkedSource(claim, github), isOwner: () => this.ownsLease(claim) });
+    };
+    await this.withTask(claim, { lost: () => interrupt(), cancel: onCancel }, async ({ store, backend, keys, redact }) => {
       const runner = new TaskRunner({
         backend,
         redact,
@@ -256,9 +346,7 @@ export class Worker {
       if (outcome.status === 'interrupted' && cancelled) return await endEarly('cancelled');
       if (outcome.status === 'completed' || outcome.status === 'failed') await this.savePatch(store);
       await end(toEnding(outcome, store));
-    } finally {
-      clearInterval(heartbeat);
-    }
+    });
   }
 
   /** 带上用户已经给出的答复继续推进。 */

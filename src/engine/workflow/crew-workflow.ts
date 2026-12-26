@@ -22,7 +22,7 @@ import { runRole, type Deliverable, type RunRoleOptions } from '../roles/run-rol
 import type { CheckedCriterion, CompletedTask, GateState, TaskStore, VerificationRound } from '../store/task-store.js';
 import { sayIn } from '../language.js';
 import type { BudgetGuard } from '../budget/budget-guard.js';
-import { CrewError } from '../errors.js';
+import { CrewError, type CrewErrorCode } from '../errors.js';
 import { costOf, type ModelUsage } from '../budget/pricing.js';
 import type { CommandRunner } from '../execution/command-runner.js';
 import type { ExecutionEnvironment } from '../execution/environment.js';
@@ -41,6 +41,8 @@ export interface WorkflowContext {
   workbench: () => Promise<Workbench>;
   /** 当前工作内容的编号，用来判断保存的对话是否还能接着用。 */
   workspaceId: () => string;
+  /** 环境重建过时返回给模型的说明，只返回一次。 */
+  takeNotice: () => string | undefined;
   signal: AbortSignal;
   /** 遇到可以稍后重试的错误时调用：停下来并保留进度。 */
   halt: (error: CrewError) => void;
@@ -75,6 +77,9 @@ const MANY_NEW_FILES = 100;
 /** 最多返工次数。 */
 const MAX_REWORK = 3;
 
+/** 不是任务本身的问题，处理好之后可以从原处继续。 */
+const RETRYABLE: readonly string[] = ['MODEL_ERROR', 'API_KEY_MISSING', 'ENVIRONMENT_ERROR'] satisfies CrewErrorCode[];
+
 /** 步骤之间不传内容，交接文档一律从任务目录读取。 */
 const nothing = z.object({});
 const resumeSchema = z.object({ promptId: z.string(), response: userResponseSchema });
@@ -102,17 +107,22 @@ export function createCrewWorkflow(ctx: WorkflowContext) {
 
   /** 用户在暂停期间答复过的操作由程序直接完成，再把结果告诉模型，不必让它重新请求一次。 */
   const resumeWork = async (role: Role, key: string) => {
-    const saved = savedProgress(key);
-    const decided = saved && store.readDecisions().find(d => d.approval?.role === role && !d.approval.recheckOf);
+    let saved = savedProgress(key);
+    if (!saved) return undefined;
+    const add = (content: string) => {
+      saved = { ...saved!, messages: [...saved!.messages, { role: 'user', content }] };
+      store.writeCheckpoint(saved);
+    };
+    const notice = ctx.takeNotice();
+    if (notice) add(notice);
+    const decided = store.readDecisions().find(d => d.approval?.role === role && !d.approval.recheckOf);
     if (!decided) return saved;
     const { runner, env } = await ctx.workbench();
     const request = decided.approval!;
     const result = await carryOut(request, runner, env);
     store.takeDecision(decided.key); // 规则变化后可能不再需要确认，这时决定还留着
-    const content = `你刚才请求的操作需要用户决定，现在已有结果，不用再请求一次。\n操作：${request.command}\n${result}\n\n同一轮里你调用的其他工具可能已经生效，需要时先查看文件再继续。`;
-    const resumed = { ...saved, messages: [...saved.messages, { role: 'user', content }] };
-    store.writeCheckpoint(resumed);
-    return resumed;
+    add(`你刚才请求的操作需要用户决定，现在已有结果，不用再请求一次。\n操作：${request.command}\n${result}\n\n同一轮里你调用的其他工具可能已经生效，需要时先查看文件再继续。`);
+    return saved;
   };
 
   const run = async <D extends Record<string, Deliverable<unknown>>>(role: Role, work: string, input: unknown, deliverables: D, access: Pick<RunRoleOptions<D>, 'workspace' | 'tools'>) => {
@@ -180,7 +190,7 @@ export function createCrewWorkflow(ctx: WorkflowContext) {
       const result = await work();
       if (!ctx.signal.aborted) return result;
     } catch (error) {
-      if (error instanceof CrewError && (error.code === 'MODEL_ERROR' || error.code === 'API_KEY_MISSING') && !ctx.signal.aborted) ctx.halt(error);
+      if (error instanceof CrewError && RETRYABLE.includes(error.code) && !ctx.signal.aborted) ctx.halt(error);
       if (!ctx.signal.aborted) throw error;
     }
     return new Promise<R>(() => {});

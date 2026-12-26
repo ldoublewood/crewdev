@@ -19,6 +19,9 @@ export async function startFakeGitHub() {
   const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048, publicKeyEncoding: { type: 'spki', format: 'pem' }, privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
   const users: Record<string, number> = { alice: 101, bob: 102, mallory: 666 };
   const repositories: FakeRepository[] = [];
+  const pulls: { repo: string; number: number; head: string; base: string; title: string; body: string }[] = [];
+  /** 让下一次创建合并请求在成功之后断开，模拟结果丢失。 */
+  const faults = { dropNextPull: false };
   const codes = new Map<string, { login: string; challenge: string }>();
   const userTokens = new Map<string, string>();
   const repositoryTokens = new Map<string, { ids: number[]; permissions: Record<string, string> }>();
@@ -70,6 +73,21 @@ export async function startFakeGitHub() {
       if (byId) return reply(response, 200, { ...describe(byId), default_branch: 'main' });
       const permission = url.pathname.match(/^\/repos\/([^/]+\/[^/]+)\/collaborators\/([^/]+)\/permission$/);
       const repo = allowed.find(r => r.fullName === permission?.[1]);
+      const pullPath = allowed.find(r => url.pathname === `/repos/${r.fullName}/pulls`);
+      if (pullPath && scope.permissions['pull_requests'] === 'write') {
+        const show = (p: (typeof pulls)[number]) => ({ number: p.number, html_url: `${base}/${p.repo}/pull/${p.number}` });
+        if (request.method === 'GET') {
+          const head = url.searchParams.get('head')!.split(':')[1];
+          return reply(response, 200, pulls.filter(p => p.repo === pullPath.fullName && p.head === head).map(show));
+        }
+        const pull = { repo: pullPath.fullName, number: pulls.length + 1, head: body['head'], base: body['base'], title: body['title'], body: body['body'] };
+        pulls.push(pull);
+        if (faults.dropNextPull) {
+          faults.dropNextPull = false;
+          return void response.destroy();
+        }
+        return reply(response, 201, show(pull));
+      }
       if (repo && permission) return reply(response, 200, { permission: repo.access[permission[2]!] ?? 'none', user: { id: users[permission[2]!] ?? 0 } });
     }
     return reply(response, bearer ? 404 : 401, {});
@@ -80,12 +98,14 @@ export async function startFakeGitHub() {
     const [, fullName, rest] = url.pathname.match(/^\/([^/]+\/[^/]+)\.git(\/.*)$/) ?? [];
     const repo = repositories.find(r => r.fullName === fullName);
     const [name, token] = Buffer.from(request.headers.authorization?.replace('Basic ', '') ?? '', 'base64').toString().split(':');
-    if (!repo || name !== 'x-access-token' || !repositoryTokens.get(token ?? '')?.ids.includes(repo.id)) {
+    const scope = repositoryTokens.get(token ?? '');
+    const pushing = url.pathname.endsWith('git-receive-pack') || url.searchParams.get('service') === 'git-receive-pack';
+    if (!repo || name !== 'x-access-token' || !scope?.ids.includes(repo.id) || (pushing && scope.permissions['contents'] !== 'write')) {
       response.writeHead(401, { 'www-authenticate': 'Basic' }).end();
       return;
     }
     const child = spawn('git', ['http-backend'], {
-      env: { PATH: process.env['PATH'], GIT_HTTP_EXPORT_ALL: '1', GIT_PROJECT_ROOT: repo.path, PATH_INFO: `/.git${rest}`, REQUEST_METHOD: request.method, QUERY_STRING: url.search.slice(1), CONTENT_TYPE: request.headers['content-type'], HTTP_CONTENT_ENCODING: request.headers['content-encoding'], GIT_PROTOCOL: request.headers['git-protocol'] as string | undefined },
+      env: { PATH: process.env['PATH'], GIT_HTTP_EXPORT_ALL: '1', REMOTE_USER: 'app', GIT_PROJECT_ROOT: repo.path, PATH_INFO: `/.git${rest}`, REQUEST_METHOD: request.method, QUERY_STRING: url.search.slice(1), CONTENT_TYPE: request.headers['content-type'], HTTP_CONTENT_ENCODING: request.headers['content-encoding'], GIT_PROTOCOL: request.headers['git-protocol'] as string | undefined },
     });
     request.pipe(child.stdin);
     const chunks: Buffer[] = [];
@@ -113,6 +133,8 @@ export async function startFakeGitHub() {
     options,
     users,
     repositories,
+    pulls,
+    faults,
     /** 发出过的全部令牌，用来检查它们有没有泄露。 */
     issuedTokens: () => [...userTokens.keys(), ...repositoryTokens.keys()],
     grants: () => [...repositoryTokens.values()],

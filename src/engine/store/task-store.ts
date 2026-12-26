@@ -48,6 +48,17 @@ export interface SandboxRecord {
   id: string;
   provider: 'docker' | 'e2b';
   ready: boolean;
+  /** 工作内容的编号。沙箱收起后重建时保持不变，表示未提交的改动还在。 */
+  workspace: string;
+  /** 重建过，还没有告诉模型。 */
+  rebuilt?: boolean;
+}
+
+/** 等待太久而收起的工作内容：改动存在可信仓库里，沙箱已经销毁。 */
+export interface ParkedWork {
+  workspace: string;
+  /** 没有未提交的改动时为空。 */
+  ref?: string;
 }
 
 /** 已完成的开发任务。commit 为空表示确认过不需要改动。 */
@@ -235,6 +246,18 @@ export abstract class TaskStore {
 
   clearSandbox(): void {
     this.remove('sandbox');
+  }
+
+  readParked(): ParkedWork | undefined {
+    return this.read('parked') as ParkedWork | undefined;
+  }
+
+  writeParked(work: ParkedWork): void {
+    this.write('parked', work);
+  }
+
+  clearParked(): void {
+    this.remove('parked');
   }
 
   readCompletedTasks(): CompletedTask[] {

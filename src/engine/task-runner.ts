@@ -100,6 +100,7 @@ export class TaskRunner {
       closeWorkbench = close;
       const crew = createCrewWorkflow({ store, config, workbench, signal: controller.signal, resolveModel: this.options.resolveModel, emit,
         workspaceId: () => this.options.backend.workspaceId(store),
+        takeNotice: () => this.options.backend.takeNotice?.(store),
         halt: error => {
           haltedBy = this.options.redact(error.detail);
           controller.abort();

@@ -11,6 +11,8 @@ export type CrewErrorCode =
   | 'REPORT_NOT_READY'
   | 'BUDGET_EXHAUSTED'
   | 'MODEL_ERROR'
+  /** 沙箱或代码仓库暂时不可用，稍后可以继续。 */
+  | 'ENVIRONMENT_ERROR'
   | 'EMPTY_REQUEST'
   | 'TASK_NOT_FOUND'
   | 'TASK_LOCKED'

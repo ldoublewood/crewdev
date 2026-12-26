@@ -16,6 +16,8 @@ export interface WorkspaceBackend {
   openEnvironment(store: TaskStore, repository: TaskRepository, config: CrewConfig): Promise<ExecutionEnvironment>;
   /** 工作内容的编号。编号变了，说明之前未提交的改动已经不在了。 */
   workspaceId(store: TaskStore): string;
+  /** 环境重建过时，给模型的说明。只返回一次。 */
+  takeNotice?(store: TaskStore): string | undefined;
   /** 用户没有提交的改动数量，它们不会进入任务。 */
   countUncommitted(): Promise<number>;
   /** 任务结束后释放不再需要的资源，例如销毁沙箱。提交历史必须保留。 */

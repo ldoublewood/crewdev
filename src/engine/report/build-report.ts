@@ -14,6 +14,10 @@ import { findTestCommandChange, findWeakenedTests, type FileVersion, type Weaken
 const SENSITIVE =
   /(^|\/)(package\.json|[^/]*lock[^/]*\.(json|ya?ml)|yarn\.lock|Cargo\.(toml|lock)|go\.(mod|sum)|requirements[^/]*\.txt|pyproject\.toml|setup\.py|Gemfile(\.lock)?|pom\.xml|build\.gradle(\.kts)?|Dockerfile|docker-compose[^/]*|Makefile|\.npmrc|\.env[^/]*|\.gitattributes|\.gitmodules)$|(^|\/)(\.github|\.gitlab-ci\.yml|\.circleci|\.husky)(\/|$)/;
 
+/** 会被自动执行、能接触到密钥或线上环境的文件：CI、部署和 GitHub Actions。 */
+const AUTOMATION =
+  /(^|\/)(\.github\/(workflows|actions)|\.circleci|\.buildkite|\.husky|deploy|k8s|kubernetes|helm|terraform)\/|(^|\/)(\.gitlab-ci[^/]*\.ya?ml|\.travis\.yml|azure-pipelines[^/]*\.ya?ml|bitbucket-pipelines\.yml|Jenkinsfile|Dockerfile[^/]*|docker-compose[^/]*|deploy[^/]*\.(sh|js|ts|py|ya?ml)|vercel\.json|netlify\.toml|fly\.toml|Procfile|[^/]*\.tf)$/i;
+
 export interface RoleUsage {
   role: Role;
   models: string[];
@@ -39,6 +43,8 @@ export interface Report {
   defects: CheckedDefect[];
   weakenedTests: Weakening[];
   tamperedFiles: string[];
+  /** 改动过的 CI、部署和自动化配置，合并后可能自动执行。 */
+  automationFiles: string[];
   /** 按目的归类的改动。说明来自工程师，文件列表来自 Git。 */
   changes: { purpose: string; explanation: string; commit?: string; files: Pick<FileChange, 'status' | 'path'>[] }[];
   /** 不是由程序创建的提交，来源不明。 */
@@ -117,6 +123,7 @@ export async function buildReport({ store, worktree, config, error }: ReportInpu
     defects,
     weakenedTests,
     tamperedFiles,
+    automationFiles: (await worktree.changedFiles(base, head)).flatMap(f => [...new Set([f.oldPath, f.path])]).filter(path => AUTOMATION.test(path)),
     changes,
     unknownCommits,
     unfinishedTasks: (design?.tasks ?? []).filter(t => !completed.some(c => c.taskId === t.id)).map(({ id, title }) => ({ id, title })),

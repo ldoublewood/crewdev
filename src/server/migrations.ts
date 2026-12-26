@@ -153,4 +153,30 @@ export const MIGRATIONS: readonly string[] = [
   grant update (status, answer, answered_at) on prompts to crewdev_user;
   grant insert (user_id, action, detail) on audit_log to crewdev_user;
   `,
+  `
+  -- 推送分支和创建合并请求。每个任务最多一条，由工作进程执行
+  create table publications (
+    task_id text primary key,
+    user_id uuid not null,
+    status text not null default 'pending' check (status in ('pending', 'published', 'failed')),
+    number int,
+    url text,
+    error text,
+    lease_until timestamptz,
+    created_at timestamptz not null default now(),
+    foreign key (task_id, user_id) references tasks (id, user_id) on delete cascade
+  );
+  alter table publications enable row level security;
+  create policy own on publications to crewdev_user using (user_id = current_user_id()) with check (user_id = current_user_id());
+  grant select (task_id, user_id, status, number, url, error), insert (task_id, user_id), update (status, error) on publications to crewdev_user;
+
+  -- 命令行登录：命令行拿着 device_hash 对应的代码等待，用户在网页上核对 user_code 后同意
+  create table device_logins (
+    device_hash bytea primary key,
+    user_code text not null unique,
+    user_id uuid references users on delete cascade,
+    expires_at timestamptz not null
+  );
+  alter table device_logins enable row level security;
+  `,
 ];

@@ -1,6 +1,8 @@
 import { createSign } from 'node:crypto';
 import { z } from 'zod';
+import { CrewError } from '../engine/errors.js';
 import { git } from '../engine/git/repository.js';
+import { PRODUCT } from '../product.js';
 import type { CodeSource } from '../sandbox/sandbox-backend.js';
 
 export interface GitHubOptions {
@@ -26,6 +28,11 @@ export interface GitHubRepository {
   private: boolean;
 }
 
+export interface PullRequest {
+  number: number;
+  url: string;
+}
+
 export class GitHubError extends Error {
   constructor(
     message: string,
@@ -38,9 +45,10 @@ export class GitHubError extends Error {
 
 const userSchema = z.object({ id: z.number(), login: z.string() });
 const repositorySchema = z.object({ id: z.number(), full_name: z.string().regex(/^[\w.-]+\/[\w.-]+$/), private: z.boolean() });
+const pullSchema = z.object({ number: z.number(), html_url: z.url({ protocol: /^https?$/ }) });
 const PAGE_SIZE = 100;
 const TIMEOUT_MS = 20_000;
-const CLONE_TIMEOUT_MS = 10 * 60_000;
+const TRANSFER_TIMEOUT_MS = 10 * 60_000;
 
 /**
  * 用到的 GitHub 接口。
@@ -96,26 +104,59 @@ export class GitHub {
     return {
       countUncommitted: async () => 0,
       fetchInto: async gitDir => {
-        const token = await this.repositoryToken(repository, { contents: 'read', metadata: 'read' });
-        const info = repositorySchema.extend({ default_branch: z.string() }).parse(await this.api(`/repositories/${repository.githubId}`, token));
-        await this.assertAccess(token, info.full_name, user);
-        return this.fetchBranch(gitDir, info.full_name, info.default_branch, token);
+        try {
+          const token = await this.repositoryToken(repository, { contents: 'read', metadata: 'read' });
+          const { fullName, defaultBranch } = await this.repositoryInfo(repository, token);
+          await this.assertAccess(token, fullName, user, ['read', 'write', 'admin']);
+          return await this.fetchBranch(gitDir, fullName, defaultBranch, token);
+        } catch (error) {
+          throw isTemporary(error) ? new CrewError('ENVIRONMENT_ERROR', (error as Error).message) : error;
+        }
       },
     };
   }
 
-  private async assertAccess(token: string, fullName: string, user: GitHubUser): Promise<void> {
-    const denied = new GitHubError(`用户没有权限访问 ${fullName}`, 403);
+  /**
+   * 推送任务分支并创建合并请求。中途失败后可以重复调用：已经推送过或创建过的会直接沿用。
+   * 只新建自己的分支，从不强制推送，也不碰主分支。
+   */
+  async publish(repository: { installationId: number; githubId: number }, user: GitHubUser, change: { gitDir: string; branch: string; head: string; title: string; body: string }): Promise<PullRequest> {
+    const { gitDir, branch, head, title, body } = change;
+    const token = await this.repositoryToken(repository, { contents: 'write', metadata: 'read', pull_requests: 'write' });
+    const { fullName, defaultBranch } = await this.repositoryInfo(repository, token);
+    await this.assertAccess(token, fullName, user, ['write', 'admin']);
+    if (!branch.startsWith(`${PRODUCT.branchPrefix}/`) || branch === defaultBranch) throw new GitHubError('不能推送到这个分支', 422);
+
+    const { url, env } = this.remote(gitDir, fullName, token);
+    const ref = `refs/heads/${branch}`;
+    const existing = (await git(gitDir, ['ls-remote', url, ref], env, TIMEOUT_MS)).split('\t')[0];
+    if (existing && existing !== head) throw new GitHubError(`GitHub 上已经有内容不同的分支 ${branch}，没有覆盖它`, 409);
+    if (!existing) await git(gitDir, ['push', '--quiet', url, `${head}:${ref}`], env, TRANSFER_TIMEOUT_MS);
+
+    const owner = fullName.split('/')[0]!;
+    const query = new URLSearchParams({ head: `${owner}:${branch}`, state: 'all' });
+    const [found] = z.array(pullSchema).parse(await this.api(`/repos/${fullName}/pulls?${query}`, token));
+    const pull = found ?? pullSchema.parse(await this.api(`/repos/${fullName}/pulls`, token, { method: 'POST', body: JSON.stringify({ title, body, head: branch, base: defaultBranch }) }));
+    return { number: pull.number, url: pull.html_url };
+  }
+
+  private async repositoryInfo(repository: { githubId: number }, token: string): Promise<{ fullName: string; defaultBranch: string }> {
+    const info = repositorySchema.extend({ default_branch: z.string() }).parse(await this.api(`/repositories/${repository.githubId}`, token));
+    return { fullName: info.full_name, defaultBranch: info.default_branch };
+  }
+
+  private async assertAccess(token: string, fullName: string, user: GitHubUser, allowed: string[]): Promise<void> {
+    const denied = new GitHubError(`你没有权限${allowed.includes('read') ? '访问' : '写入'} ${fullName}`, 403);
     const body = await this.api(`/repos/${fullName}/collaborators/${encodeURIComponent(user.login)}/permission`, token).catch((error: unknown) => {
       throw error instanceof GitHubError && error.status === 404 ? denied : error;
     });
     const { permission, user: found } = z.object({ permission: z.string(), user: z.object({ id: z.number() }) }).parse(body);
     // 用户改名后，原来的名字可能已经属于别人，所以要核对编号。
-    if (permission === 'none' || found.id !== user.id) throw denied;
+    if (!allowed.includes(permission) || found.id !== user.id) throw denied;
   }
 
-  /** 只取最近一次提交。令牌只通过环境变量交给这一个 git 进程，不写进仓库配置，也不出现在命令行参数里。 */
-  private async fetchBranch(gitDir: string, fullName: string, branch: string, token: string): Promise<string | undefined> {
+  /** 令牌只通过环境变量交给这一个 git 进程，不写进仓库配置，也不出现在命令行参数里。 */
+  private remote(gitDir: string, fullName: string, token: string): { url: string; env: NodeJS.ProcessEnv } {
     const url = `${this.webUrl}/${fullName}.git`;
     const env = {
       GIT_DIR: gitDir,
@@ -129,9 +170,15 @@ export class GitHub {
       GIT_CONFIG_KEY_1: 'http.followRedirects',
       GIT_CONFIG_VALUE_1: 'false',
     };
+    return { url, env };
+  }
+
+  /** 只取最近一次提交。 */
+  private async fetchBranch(gitDir: string, fullName: string, branch: string, token: string): Promise<string | undefined> {
+    const { url, env } = this.remote(gitDir, fullName, token);
     const ref = `refs/heads/${branch}`;
     if (!(await git(gitDir, ['ls-remote', url, ref], env, TIMEOUT_MS)).trim()) return undefined;
-    await git(gitDir, ['fetch', '--quiet', '--no-tags', '--depth=1', url, ref], env, CLONE_TIMEOUT_MS);
+    await git(gitDir, ['fetch', '--quiet', '--no-tags', '--depth=1', url, ref], env, TRANSFER_TIMEOUT_MS);
     return (await git(gitDir, ['rev-parse', 'FETCH_HEAD'], { GIT_DIR: gitDir })).trim();
   }
 
@@ -163,6 +210,12 @@ export class GitHub {
   private api(path: string, token: string, init: RequestInit = {}): Promise<unknown> {
     return request(`${this.apiUrl}${path}`, { ...init, headers: { authorization: `Bearer ${token}`, 'x-github-api-version': '2022-11-28' } });
   }
+}
+
+/** 网络或服务端的问题，稍后重试可能成功；权限问题则不会。 */
+function isTemporary(error: unknown): boolean {
+  if (error instanceof GitHubError) return error.status === undefined || error.status === 429 || error.status >= 500;
+  return error instanceof CrewError && error.code === 'GIT_FAILED';
 }
 
 /** 错误信息只含地址和状态码，不含请求头和返回内容，避免带出令牌。 */

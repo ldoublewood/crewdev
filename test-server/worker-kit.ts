@@ -53,11 +53,20 @@ export async function startStack() {
         events: async () => (await alice.get(`${base}/events`)).body as any[],
         commands: async () => (await alice.get(`${base}/commands`)).body as any[],
         text: async (name: string) => (await alice.get(`${base}/${name}`)).body as string,
+        /** 看过报告后同意推送。 */
+        publish: async () => alice.post(`${base}/publish`, { head: ((await alice.get(`${base}/report.json`)).body as { head: string }).head }),
         cancel: () => alice.post(`${base}/cancel`),
         /** 答复当前唯一的待处理事项。 */
         answer: async (value: object) => {
           const { prompts } = await get();
           return alice.post(`${base}/prompts/${prompts[0].id}/answer`, value);
+        },
+        /** 一路同意，直到任务结束。 */
+        finish: async (run: () => Promise<void>) => {
+          for (await run(); (await get()).status === 'waiting'; await run()) {
+            const [prompt] = (await get()).prompts;
+            await alice.post(`${base}/prompts/${prompt.id}/answer`, prompt.kind === 'gate' ? { action: 'approve' } : { decision: 'once' });
+          }
         },
         sandboxes: () => docker.list({ 'crew.task': id }),
       };

@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { serve } from '@hono/node-server';
 import { PostgresStore } from '@mastra/pg';
 import { Accounts } from './accounts.js';
@@ -29,14 +31,18 @@ const vault = new KeyVault(config.masterKey);
 const closers: (() => Promise<void>)[] = [];
 
 if (role !== 'worker') {
-  const app = createApp({ db, accounts: new Accounts(db, config.registration), github, vault, publicUrl: config.publicUrl, log });
+  // 编译后本文件在 out/dist/server，网页在 out/web。
+  const built = join(import.meta.dirname, '..', '..', 'web');
+  const webDir = existsSync(join(built, 'index.html')) ? built : undefined;
+  if (!webDir) log('没有找到编译好的网页，只提供接口');
+  const app = createApp({ db, accounts: new Accounts(db, config.registration), github, vault, publicUrl: config.publicUrl, webDir, log });
   const server = serve({ fetch: app.fetch, port: config.port, hostname: config.host }, info => log(`接口已启动：${info.address}:${info.port}`));
   closers.push(() => new Promise(done => server.close(() => done())));
 }
 if (role !== 'api') {
   const progress = new PostgresStore({ id: 'crewdev', pool: db.pool, schemaName: 'mastra' });
   await progress.init();
-  const worker = new Worker({ db, progress, github, vault, provider: config.provider, dataDir: config.dataDir, concurrency: config.concurrency, secrets: config.secrets, log });
+  const worker = new Worker({ db, progress, github, vault, provider: config.provider, dataDir: config.dataDir, concurrency: config.concurrency, parkAfterMs: config.parkAfterMs, secrets: config.secrets, log });
   worker.start();
   log(`工作进程已启动，使用 ${config.provider.name} 沙箱，同时处理 ${config.concurrency} 个任务`);
   closers.push(() => worker.stop());

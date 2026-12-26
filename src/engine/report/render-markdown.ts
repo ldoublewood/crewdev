@@ -36,6 +36,8 @@ export function renderMarkdown(report: Report, language: CrewConfig['language'])
   }
   if (report.tamperedFiles.length > 0) out.push(`> **⚠ ${t.tampered}**：${report.tamperedFiles.map(code).join('、')}`, '');
 
+  if (report.automationFiles.length > 0) out.push(`> **⚠ ${t.automation}**：${report.automationFiles.map(code).join('、')}`, '');
+
   if (report.unknownCommits.length > 0) {
     out.push(`> **⚠ ${t.unknownCommits}**`, '>');
     for (const { commit, files } of report.unknownCommits) out.push(`> - ${code(commit.slice(0, 10))}：${files.map(f => code(f.path)).join('、')}`);
@@ -120,6 +122,37 @@ export function renderMarkdown(report: Report, language: CrewConfig['language'])
     `${t.total}：${usage.totalTokens} token，${money(usage.totalCost)}。${t.reworks}：${usage.reworks}。`,
   ]);
   return `${out.join('\n').trimEnd()}\n`;
+}
+
+/** 合并请求的标题和说明。内容会公开显示在 GitHub 上，所以不含命令输出，也不能让模型写的文字通知到别人。 */
+export function renderSummary(report: Report, title: string, language: CrewConfig['language']): { title: string; body: string } {
+  const t = labels[language];
+  const warnings = [
+    ...report.weakenedTests.map(w => `${t.weakenedTitle}：${code(`${w.file}:${w.line}`)} ${t.weakened[w.kind]}`),
+    ...report.defects.map(d => `${t.defectsTitle}：${t.defectStatuses[d.status]} ${code(`${d.file}:${d.line}`)} ${inline(d.summary)}`),
+    ...(report.tamperedFiles.length > 0 ? [`${t.tampered}：${report.tamperedFiles.map(code).join('、')}`] : []),
+    ...(report.automationFiles.length > 0 ? [`${t.automation}：${report.automationFiles.map(code).join('、')}`] : []),
+  ];
+  const body = [
+    t.summaryNote(report.taskId),
+    '',
+    `**${t.verdicts[report.conclusion.verdict]}**：${t.reasons[report.conclusion.reason]}`,
+    '',
+    ...(warnings.length > 0 ? [...warnings.map(w => `- ⚠ ${w}`), ''] : []),
+    `| ${t.criterion} | ${t.result} |`,
+    '|---|---|',
+    ...report.criteria.map(c => `| **${c.criterionId}** ${inline(c.description)} | ${t.statuses[c.status]} |`),
+    '',
+    `### ${t.changes}`,
+    '',
+    ...report.changes.filter(c => c.commit).map(c => `- ${inline(c.purpose)}${c.explanation ? `：${inline(c.explanation)}` : ''}`),
+  ].join('\n');
+  return { title: silence(plain(title).replace(/\s+/g, ' ').trim()).slice(0, 200), body: silence(body).slice(0, 60_000) };
+}
+
+/** 在 @ 和 # 后面插入看不见的字符：GitHub 不会再通知别人，也不会关联或关闭其他问题。 */
+function silence(text: string): string {
+  return text.replace(/@(?=[\w-])/g, '@\u200b').replace(/#(?=\d)/g, '#\u200b').replace(/\b(GH-)(?=\d)/gi, '$1\u200b');
 }
 
 function renderCommand(c: CommandRecord, t: (typeof labels)['zh']): string[] {

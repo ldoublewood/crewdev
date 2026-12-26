@@ -1,6 +1,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { WorkspaceFilesystem } from '@mastra/core/workspace';
+import { CrewError } from '../engine/errors.js';
 import type { ExecutionEnvironment, RunOptions, RunResult } from '../engine/execution/environment.js';
 import { countUncommitted, emptyCommit, git } from '../engine/git/repository.js';
 import type { TaskStore, WorktreeRecord } from '../engine/store/task-store.js';
@@ -65,7 +66,24 @@ export class SandboxBackend implements WorkspaceBackend {
   }
 
   workspaceId(store: TaskStore): string {
-    return store.readSandbox()?.id ?? '';
+    return store.readSandbox()?.workspace ?? store.readParked()?.workspace ?? '';
+  }
+
+  takeNotice(store: TaskStore): string | undefined {
+    const saved = store.readSandbox();
+    if (!saved?.rebuilt) return undefined;
+    store.writeSandbox({ ...saved, rebuilt: false });
+    return '执行环境重建过：文件改动都还在，但已安装的依赖和正在运行的进程没有了，需要时请重新安装或启动。';
+  }
+
+  /** 等待太久时收起工作内容：把改动存进可信仓库，然后销毁沙箱。之后可以重建环境继续。 */
+  async park(store: TaskStore): Promise<void> {
+    const saved = store.readSandbox();
+    if (!saved?.ready) return this.release(store);
+    const ref = await (await this.openRepository(store)).setAside();
+    store.writeParked({ workspace: saved.workspace, ref });
+    await store.flush();
+    await this.release(store);
   }
 
   countUncommitted(): Promise<number> {
@@ -110,7 +128,10 @@ export class SandboxBackend implements WorkspaceBackend {
   private acquire(store: TaskStore, repository: SandboxRepository): Promise<Sandbox> {
     let current = this.live.get(store.id);
     if (!current) {
-      current = this.start(store, repository);
+      current = this.start(store, repository).catch((error: unknown) => {
+        if (error instanceof CrewError) throw error;
+        throw new CrewError('ENVIRONMENT_ERROR', `沙箱：${error instanceof Error ? error.message : String(error)}`);
+      });
       this.live.set(store.id, current);
       current.catch(() => this.live.delete(store.id));
     }
@@ -120,10 +141,12 @@ export class SandboxBackend implements WorkspaceBackend {
   private async start(store: TaskStore, repository: SandboxRepository): Promise<Sandbox> {
     const { provider } = this.options;
     const saved = store.readSandbox();
+    const parked = store.readParked();
     if (saved) {
       try {
         const sandbox = await provider.attach(saved.id);
-        if (saved.ready) {
+        // 有收起的内容时，以它为准：说明上次在收起或重建的途中退出，沙箱里可能不完整。
+        if (saved.ready && !parked) {
           await sandbox.resume();
           return sandbox;
         }
@@ -136,11 +159,14 @@ export class SandboxBackend implements WorkspaceBackend {
       store.clearSandbox();
     }
     const sandbox = await provider.create({ labels: { 'crew.task': store.id } });
-    store.writeSandbox({ id: sandbox.id, provider: provider.name, ready: false });
+    const record = { id: sandbox.id, provider: provider.name, workspace: parked?.workspace ?? sandbox.id };
+    store.writeSandbox({ ...record, ready: false });
     // 上传要用到沙箱，这时它还没有登记完成，所以先登记再上传。
     this.live.set(store.id, Promise.resolve(sandbox));
     await repository.uploadHead();
-    store.writeSandbox({ id: sandbox.id, provider: provider.name, ready: true });
+    if (parked?.ref) await repository.restore(parked.ref);
+    store.writeSandbox({ ...record, ready: true, rebuilt: parked !== undefined });
+    store.clearParked();
     return sandbox;
   }
 

@@ -16,6 +16,8 @@ const schema = z.object({
   /** 监听地址。对外提供服务时应该放在反向代理后面。 */
   HOST: z.string().default('127.0.0.1'),
   DATA_DIR: z.string().startsWith('/'),
+  /** 等待用户超过多少天后收起沙箱。 */
+  PARK_AFTER_DAYS: z.coerce.number().positive().default(7),
   WORKER_CONCURRENCY: z.coerce.number().int().min(1).default(2),
   REGISTRATION: z.enum(['closed', 'open']).default('closed'),
   /** 允许登录的 GitHub 用户名，用逗号分隔。 */
@@ -48,6 +50,7 @@ export interface ServerConfig {
   host: string;
   dataDir: string;
   concurrency: number;
+  parkAfterMs: number;
   registration: Registration;
   github: { appId: string; clientId: string; clientSecret: string; privateKey: string };
   provider: SandboxProvider;
@@ -74,6 +77,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     host: c.HOST,
     dataDir: c.DATA_DIR,
     concurrency: c.WORKER_CONCURRENCY,
+    parkAfterMs: c.PARK_AFTER_DAYS * 86_400_000,
     registration,
     github: { appId: c.GITHUB_APP_ID, clientId: c.GITHUB_CLIENT_ID, clientSecret: c.GITHUB_CLIENT_SECRET, privateKey: readFileSync(c.GITHUB_PRIVATE_KEY_FILE, 'utf8') },
     provider,

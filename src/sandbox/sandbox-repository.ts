@@ -96,10 +96,15 @@ export class SandboxRepository extends TaskRepository {
 
   /** 让沙箱里的文件与最近的可信提交完全一致。依赖目录保留，免得重新安装。 */
   async discardChanges(): Promise<void> {
-    const [head, current] = [await this.entries('HEAD'), await this.list()];
-    const extra = [...current.keys()].filter(path => !head.has(path));
+    await this.restore('HEAD');
+  }
+
+  /** 让沙箱里的文件与可信仓库中的某个提交完全一致。 */
+  async restore(commit: string): Promise<void> {
+    const [wanted, current] = [await this.entries(commit), await this.list()];
+    const extra = [...current.keys()].filter(path => !wanted.has(path));
     if (extra.length > 0) await this.removeFiles(extra);
-    await this.writeEntries([...head].filter(([path, entry]) => !isSubmodule(entry) && !sameEntry(current.get(path), entry)));
+    await this.writeEntries([...wanted].filter(([path, entry]) => !isSubmodule(entry) && !sameEntry(current.get(path), entry)));
   }
 
   /** 沙箱由后端负责销毁，提交历史保留在可信仓库。 */

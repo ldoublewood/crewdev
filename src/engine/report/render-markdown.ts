@@ -13,7 +13,7 @@ export function renderMarkdown(report: Report, language: CrewConfig['language'])
   const out: string[] = [];
   const section = (title: string, lines: string[]) => out.push(`## ${title}`, '', ...(lines.length ? lines : [t.none]), '');
 
-  out.push(`# ${t.title}`, '', `- ${t.task}：${report.taskId}`, `- ${t.request}：${inline(report.request)}`);
+  out.push(`# ${t.title}`, '', `- ${t.task}：${report.taskId}`, `- ${t.request}：${inline(report.request)}`, `- ${t.mode}：${t.modes[report.mode]}`);
   out.push(`- ${t.branch}：${code(report.branch)}（${report.base.slice(0, 10)} → ${report.head.slice(0, 10)}）`, '');
 
   out.push(`## 1. ${t.conclusion}`, '', `**${t.verdicts[conclusion.verdict]}**：${t.reasons[conclusion.reason]}`, '');
@@ -109,7 +109,7 @@ export function renderMarkdown(report: Report, language: CrewConfig['language'])
   section(`7. ${t.usage}`, [
     `| ${t.role} | ${t.model} | ${t.calls} | ${t.inputTokens} | ${t.outputTokens} | ${t.cost} | ${t.seconds} |`,
     '|---|---|---|---|---|---|---|',
-    ...usage.roles.map(r => `| ${t.roles[r.role]} | ${r.models.join(', ')} | ${r.calls} | ${r.inputTokens} | ${r.outputTokens} | ${money(r.cost)} | ${r.seconds.toFixed(0)} |`),
+    ...usage.roles.filter(r => r.calls > 0).map(r => `| ${t.roles[r.role]} | ${r.models.join(', ')} | ${r.calls} | ${r.inputTokens} | ${r.outputTokens} | ${money(r.cost)} | ${r.seconds.toFixed(0)} |`),
     '',
     `${t.total}：${usage.totalTokens} token，${money(usage.totalCost)}。${t.reworks}：${usage.reworks}。`,
   ]);

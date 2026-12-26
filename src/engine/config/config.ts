@@ -4,6 +4,10 @@ import { z } from 'zod';
 import { PRODUCT } from '../../product.js';
 import { CrewError } from '../errors.js';
 
+/** full：四个角色；lite：没有架构师，工程师一次完成，验证和报告规则不变。 */
+export const TASK_MODES = ['full', 'lite'] as const;
+export type TaskMode = (typeof TASK_MODES)[number];
+
 export const ROLES = ['productManager', 'architect', 'engineer', 'tester'] as const;
 export type Role = (typeof ROLES)[number];
 

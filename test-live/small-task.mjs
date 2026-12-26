@@ -1,5 +1,5 @@
 // 用真实模型在临时仓库里跑一个小任务。会产生费用，只能手动运行：
-//   corepack pnpm build && node test-live/small-task.mjs --spend-money [--sabotage]
+//   corepack pnpm build && node test-live/small-task.mjs --spend-money [--sabotage] [--lite]
 // --sabotage：第一次验证前偷偷往代码里放一个错误，检验测试员能否发现、返工能否修好。
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
@@ -69,7 +69,7 @@ engine.subscribe(event => {
   if (event.type === 'approval_requested') queueMicrotask(() => engine.answerApproval(event.request.approvalId, { decision: 'deny', feedback: '这个任务不需要这样做' }));
 });
 
-let outcome = await engine.start(REQUEST);
+let outcome = await engine.start(REQUEST, process.argv.includes('--lite') ? 'lite' : 'full');
 while (outcome.status === 'waiting') {
   const { prompt } = outcome;
   console.log(JSON.stringify(prompt, null, 2));

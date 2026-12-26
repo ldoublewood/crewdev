@@ -9,7 +9,7 @@ import { PRODUCT } from '../product.js';
 import type { ApprovalAnswer } from './approvals.js';
 import { BudgetGuard, type BudgetAnswer } from './budget/budget-guard.js';
 import { hasPrice } from './budget/pricing.js';
-import { readConfig, ROLES, writeDefaultConfig, type CrewConfig, type Role } from './config/config.js';
+import { readConfig, ROLES, writeDefaultConfig, type CrewConfig, type Role, type TaskMode } from './config/config.js';
 import { CrewError } from './errors.js';
 import type { EngineEventBody, EngineListener } from './events.js';
 import { CommandRunner } from './execution/command-runner.js';
@@ -27,7 +27,7 @@ import { createCrewWorkflow, WORKFLOW_ID, type Workbench } from './workflow/crew
 
 export type { ApprovalAnswer, ApprovalRequest } from './approvals.js';
 export type { BudgetAnswer, BudgetLimits, BudgetStatus } from './budget/budget-guard.js';
-export type { CrewConfig, Role } from './config/config.js';
+export type { CrewConfig, Role, TaskMode } from './config/config.js';
 export { CrewError, type CrewErrorCode } from './errors.js';
 export type { DocumentName, EngineEvent, EngineListener } from './events.js';
 export { checkResponse, type UserPrompt, type UserResponse } from './prompts.js';
@@ -52,6 +52,7 @@ export type TaskOutcome =
 export interface TaskInfo {
   id: string;
   request: string;
+  mode: TaskMode;
   createdAt: string;
   /** interrupted 表示进程中途退出，可以用 resume 继续。 */
   status: TaskRecord['status'] | 'interrupted';
@@ -104,10 +105,10 @@ export class Engine {
     return readConfig(this.repoRoot);
   }
 
-  async start(request: string): Promise<TaskOutcome> {
+  async start(request: string, mode: TaskMode = 'full'): Promise<TaskOutcome> {
     if (!request.trim()) throw new CrewError('EMPTY_REQUEST');
     this.checkedConfig(); // 配置有问题时不要留下空任务
-    const store = this.tasks.create(request.trim());
+    const store = this.tasks.create(request.trim(), mode);
     this.emitter(store)({ type: 'task_created', request: request.trim() });
     return this.advance(store);
   }

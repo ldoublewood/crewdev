@@ -20,6 +20,7 @@ import type { DocumentName, EngineEventBody } from '../events.js';
 import { userResponseSchema, type GatePhase, type UserPrompt, type UserResponse } from '../prompts.js';
 import { runRole, type Deliverable, type RunRoleOptions } from '../roles/run-role.js';
 import type { CheckedCriterion, CompletedTask, GateState, TaskStore, VerificationRound } from '../store/task-store.js';
+import { sayIn } from '../language.js';
 import type { BudgetGuard } from '../budget/budget-guard.js';
 import { CrewError } from '../errors.js';
 import { costOf, type ModelUsage } from '../budget/pricing.js';
@@ -68,6 +69,7 @@ const suspendSchema = z.object({ promptId: z.string() });
 /** 流程顺序固定写在这里，任何 agent 都不能改变它。 */
 export function createCrewWorkflow(ctx: WorkflowContext) {
   const { store } = ctx;
+  const { mode } = store.readTask();
   let { tokens, cost: totalCost } = store.totals();
   const budget = ctx.createBudgetGuard(() => ({ tokens, cost: totalCost }));
   const recordUsage = (role: Role, usage: ModelUsage) => {
@@ -81,12 +83,14 @@ export function createCrewWorkflow(ctx: WorkflowContext) {
   const run = <D extends Record<string, Deliverable<unknown>>>(role: Role, input: unknown, deliverables: D, access: Pick<RunRoleOptions<D>, 'workspace' | 'tools'>) => {
     const modelName = ctx.config.roles[role].model;
     const model = ctx.resolveModel(role, modelName);
-    return runRole({ role, model, modelName, language: ctx.config.language, input, deliverables, emit: ctx.emit, recordUsage, signal: ctx.signal, beforeModelCall: () => budget.check(), ...access });
+    return runRole({ role, mode, model, modelName, language: ctx.config.language, input, deliverables, emit: ctx.emit, recordUsage, signal: ctx.signal, beforeModelCall: () => budget.check(), ...access });
   };
   const save = (name: DocumentName, document: unknown) => {
     ctx.emit({ type: 'document_saved', name, path: store.writeDocument(name, document) });
   };
   const readRequirements = () => store.readDocument('requirements', requirementsSchema);
+  /** 交给工程师和测试员的设计。精简模式的设计文档只是程序生成的占位，不必给模型看。 */
+  const designInput = (design: Design) => (mode === 'lite' ? {} : { design });
   const readDesign = () => store.readDocument('design', designSchemaFor(readRequirements()));
 
   /**
@@ -160,6 +164,28 @@ export function createCrewWorkflow(ctx: WorkflowContext) {
       : { promptId, kind: 'confirm-requirements', document: result.value };
   });
 
+  /**
+   * 精简模式没有架构师。由程序生成只含一个任务的设计文档并直接通过，
+   * 后面的实现、验证、返工和报告就能使用完全相同的流程。
+   */
+  const skipDesign = createStep({
+    id: 'design',
+    inputSchema: nothing,
+    outputSchema: nothing,
+    execute: () => interruptible(async () => {
+      const { goal, scope, acceptanceCriteria } = readRequirements();
+      const document: Design = {
+        approach: sayIn(ctx.config.language)('精简模式：没有架构设计，由工程师直接实现', 'Lite mode: no architecture design, implemented directly by the engineer'),
+        files: [],
+        tasks: [{ id: 'T-1', title: goal, description: scope.join('\n'), criteria: acceptanceCriteria.map(c => c.id) }],
+        risks: [],
+      };
+      store.writeDocument('design', document);
+      store.writeGate('design', { dialogue: [], decision: 'approved' });
+      return {};
+    }),
+  });
+
   const design = gateStep('design', async (gate, promptId) => {
     const confirmed = readRequirements();
     const { worktree, env } = await ctx.workbench();
@@ -216,9 +242,8 @@ export function createCrewWorkflow(ctx: WorkflowContext) {
           'engineer',
           {
             requirements: confirmed,
-            design: plan,
-            currentTask: task,
-            completedTasks: completed.map(({ taskId, summary }) => ({ taskId, summary })),
+            ...designInput(plan),
+            ...(mode === 'lite' ? {} : { currentTask: task, completedTasks: completed.map(({ taskId, summary }) => ({ taskId, summary })) }),
           },
           engineerDeliverable(worktree),
           engineerAccess(env, runner),
@@ -271,7 +296,7 @@ export function createCrewWorkflow(ctx: WorkflowContext) {
             'tester',
             {
               requirements: confirmed,
-              design: plan,
+              ...designInput(plan),
               diff: diff.length > MAX_DIFF_CHARS ? `${diff.slice(0, MAX_DIFF_CHARS)}\n……差异过长，其余部分请直接阅读文件` : diff,
               ...(questioned.length > 0 ? { questionedCriteria: questioned } : {}),
             },
@@ -348,7 +373,7 @@ export function createCrewWorkflow(ctx: WorkflowContext) {
       'engineer',
       {
         requirements: confirmed,
-        design: plan,
+        ...designInput(plan),
         failures: failures.map(({ criterionId, reason, notes, evidence }) => ({
           criterionId,
           reason,
@@ -384,7 +409,7 @@ export function createCrewWorkflow(ctx: WorkflowContext) {
     options: { autoRestartActiveRuns: false },
   })
     .then(requirements)
-    .then(design)
+    .then(mode === 'lite' ? skipDesign : design)
     .then(implement)
     .then(review)
     .commit();

@@ -1,4 +1,4 @@
-import type { CrewConfig, Role } from '../config/config.js';
+import type { CrewConfig, Role, TaskMode } from '../config/config.js';
 import { ROLES } from '../config/config.js';
 import { designSchemaFor, requirementsSchema, type Design, type Requirements } from '../documents/schemas.js';
 import { evidenceProblem } from '../execution/command-policy.js';
@@ -27,6 +27,7 @@ export interface RoleUsage {
 export interface Report {
   taskId: string;
   request: string;
+  mode: TaskMode;
   branch: string;
   base: string;
   head: string;
@@ -100,6 +101,7 @@ export async function buildReport({ store, worktree, config, error }: ReportInpu
   return {
     taskId: store.id,
     request: task.request,
+    mode: task.mode,
     branch,
     base,
     head,

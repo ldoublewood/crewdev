@@ -7,6 +7,7 @@ const zh = {
   usage: `用法：
   ${name} init                  初始化配置
   ${name} run "需求描述"         开始任务
+  ${name} run --lite "需求描述"  用精简模式开始：没有架构师，适合小任务
   ${name} status                查看任务列表和进度
   ${name} resume <任务ID>        继续中断的任务
   ${name} report <任务ID>        查看验收报告
@@ -102,6 +103,7 @@ const zh = {
   cleanNo: '取消',
   cleaned: '已清理。',
   cleanCancelled: '没有清理。',
+  liteMark: '精简模式',
   cleanedMark: '已清理',
   cleanedUnfinished: '未完成，已清理，不能继续',
   backup: (ref: string) => `未提交的改动已备份：${ref}`,
@@ -138,6 +140,7 @@ const en: Messages = {
   usage: `Usage:
   ${name} init                  create the configuration
   ${name} run "request"         start a task
+  ${name} run --lite "request"  start in lite mode: no architect, for small tasks
   ${name} status                list tasks and progress
   ${name} resume <task-id>      continue an interrupted task
   ${name} report <task-id>      show the acceptance report
@@ -233,6 +236,7 @@ const en: Messages = {
   cleanNo: 'Cancel',
   cleaned: 'Cleaned up.',
   cleanCancelled: 'Nothing was removed.',
+  liteMark: 'lite mode',
   cleanedMark: 'cleaned',
   cleanedUnfinished: 'unfinished, cleaned, not resumable',
   backup: ref => `Uncommitted changes were backed up: ${ref}`,

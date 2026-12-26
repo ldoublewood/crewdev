@@ -8,7 +8,8 @@ interface DemoInput {
   requirements: Requirements;
   design: Design;
   dialogue: DialogueEntry[];
-  currentTask: Design['tasks'][number];
+  /** 精简模式没有。 */
+  currentTask?: Design['tasks'][number];
 }
 
 interface ToolCall {
@@ -86,7 +87,7 @@ const SCRIPTS: Record<Role, (input: DemoInput, step: number) => ToolCall> = {
       risks: ['[模拟] 这是模拟模型生成的内容，不代表真实分析'],
     },
   }),
-  engineer: ({ currentTask }, step) => {
+  engineer: ({ currentTask = { id: 'T-1', title: '[模拟] 示例' } as Design['tasks'][number] }, step) => {
     const path = `crew-demo/${currentTask.id}.txt`;
     if (step === 0) return { tool: 'mastra_workspace_write_file', input: { path, content: `${currentTask.title}\n`, overwrite: true } };
     if (step === 1) return { tool: 'run_command', input: { command: `cat ${path}` } };

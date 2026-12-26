@@ -3,7 +3,7 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renam
 import { basename, join } from 'node:path';
 import { z } from 'zod';
 import type { BudgetLimits } from '../budget/budget-guard.js';
-import type { Role } from '../config/config.js';
+import { TASK_MODES, type Role, type TaskMode } from '../config/config.js';
 import type { Design, Dispute, Requirements, Verification } from '../documents/schemas.js';
 import { CrewError } from '../errors.js';
 import type { DocumentName, EngineEvent } from '../events.js';
@@ -12,6 +12,7 @@ import type { GatePhase, UserPrompt } from '../prompts.js';
 const taskSchema = z.object({
   id: z.string(),
   request: z.string(),
+  mode: z.enum(TASK_MODES).default('full'),
   createdAt: z.string(),
   status: z.enum(['running', 'waiting', 'completed', 'rejected', 'failed']),
   error: z.string().optional(),
@@ -107,12 +108,12 @@ export class RepoStore {
     this.tasksDir = join(homeDir, 'repos', `${basename(repoRoot)}-${hash}`, 'tasks');
   }
 
-  create(request: string): TaskStore {
+  create(request: string, mode: TaskMode = 'full'): TaskStore {
     const now = new Date();
     const id = `${now.toISOString().slice(0, 10).replaceAll('-', '')}-${randomBytes(3).toString('hex')}`;
     mkdirSync(join(this.tasksDir, id, 'documents'), { recursive: true, mode: 0o700 });
     const store = new TaskStore(id, join(this.tasksDir, id));
-    store.writeTask({ id, request, createdAt: now.toISOString(), status: 'running' });
+    store.writeTask({ id, request, mode, createdAt: now.toISOString(), status: 'running' });
     return store;
   }
 

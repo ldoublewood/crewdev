@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { MastraLanguageModelV2Mock } from '@mastra/core/test-utils/llm-mock';
 import { onTestFinished } from 'vitest';
 import type { Role } from '../src/engine/config/config.js';
-import { Engine, type ApprovalAnswer, type ApprovalRequest, type EngineEvent, type TaskOutcome } from '../src/engine/index.js';
+import { Engine, type ApprovalAnswer, type ApprovalRequest, type EngineEvent, type TaskMode, type TaskOutcome } from '../src/engine/index.js';
 import { createDemoModel, toolCallStream } from '../src/engine/models/demo-model.js';
 
 export function git(cwd: string, ...args: string[]): string {
@@ -64,8 +64,8 @@ export function promptOf(outcome: TaskOutcome) {
 }
 
 /** 跳过两个确认点，返回最终结果。 */
-export async function runToEnd(engine: Engine, request = '需求'): Promise<TaskOutcome> {
-  let outcome = await engine.start(request);
+export async function runToEnd(engine: Engine, request = '需求', mode: TaskMode = 'full'): Promise<TaskOutcome> {
+  let outcome = await engine.start(request, mode);
   while (outcome.status === 'waiting') {
     const { promptId, kind } = outcome.prompt;
     outcome = await engine.respond(outcome.taskId, promptId, kind === 'questions' ? { action: 'answer', answers: [''] } : { action: 'approve' });

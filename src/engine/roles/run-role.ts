@@ -4,7 +4,7 @@ import { noopLogger } from '@mastra/core/logger';
 import { createTool, type ToolAction } from '@mastra/core/tools';
 import type { Workspace } from '@mastra/core/workspace';
 import type { z } from 'zod';
-import type { CrewConfig, Role } from '../config/config.js';
+import type { CrewConfig, Role, TaskMode } from '../config/config.js';
 import { CrewError } from '../errors.js';
 import type { EngineEventBody } from '../events.js';
 import type { ModelUsage } from '../budget/pricing.js';
@@ -43,6 +43,7 @@ export interface RunRoleOptions<D extends Record<string, Deliverable<unknown>>> 
   signal: AbortSignal;
   /** 每次调用模型之前执行，抛错则停止工作。 */
   beforeModelCall: () => Promise<void>;
+  mode: TaskMode;
   /** 替换角色默认的说明，供对比评测使用。 */
   instructions?: string;
 }
@@ -75,7 +76,7 @@ export async function runRole<D extends Record<string, Deliverable<unknown>>>(op
   const agent = new Agent({
     id: role,
     name: role,
-    instructions: options.instructions ?? instructionsFor(role, options.language),
+    instructions: options.instructions ?? instructionsFor(role, options.language, options.mode),
     model: options.model,
     tools: { ...options.tools, ...submitTools },
     ...(options.workspace ? { workspace: options.workspace } : {}),

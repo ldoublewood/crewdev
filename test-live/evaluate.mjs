@@ -1,5 +1,5 @@
 // 对比“四角色团队”和“单个 agent”。会产生费用，只能手动运行：
-//   corepack pnpm build && node test-live/evaluate.mjs --spend-money [--runs 3] [--max-usd 1.5] [--only 1-slugify,5-calc] [--modes team]
+//   corepack pnpm build && node test-live/evaluate.mjs --spend-money [--runs 3] [--max-usd 1.5] [--only 1-slugify,5-calc] [--modes single,lite,team]
 // 加 --self-check 用参考答案检验判分是否准确，免费。
 // 加 --demo 使用模拟模型，免费，只用来检查脚本本身。
 import { execFileSync } from 'node:child_process';
@@ -34,7 +34,7 @@ const PRICING = { currency: 'USD', models: { [MODEL]: { input: 0.3, cachedInput:
 const EXAMPLES = join(import.meta.dirname, '..', 'examples');
 const only = option('--only')?.split(',');
 const names = readdirSync(EXAMPLES).filter(n => /^\d-/.test(n) && (!only || only.includes(n)));
-const MODES = option('--modes', 'single,team').split(',');
+const MODES = option('--modes', 'single,lite,team').split(',');
 
 let spent = 0;
 const track = cost => {
@@ -56,7 +56,7 @@ function prepare(name) {
 // 两种方式的确认规则相同：联网一律拒绝，其余同意。
 const approve = request => (request.network ? { decision: 'deny', feedback: '这个任务不需要联网' } : { decision: 'once' });
 
-async function runTeam({ repo, homeDir, request }) {
+async function runTeam({ repo, homeDir, request }, taskMode = 'full') {
   const role = { model: MODEL };
   mkdirSync(join(repo, '.crewdev'));
   writeFileSync(join(repo, '.crewdev/config.json'), JSON.stringify({ roles: { productManager: role, architect: role, engineer: role, tester: role }, pricing: PRICING }));
@@ -73,7 +73,7 @@ async function runTeam({ repo, homeDir, request }) {
       queueMicrotask(() => engine.answerBudget(event.requestId, { action: 'stop' }));
     }
   });
-  let outcome = await engine.start(request);
+  let outcome = await engine.start(request, taskMode);
   while (outcome.status === 'waiting') {
     const { prompt } = outcome;
     const response = prompt.kind === 'questions' ? { action: 'answer', answers: prompt.questions.map(() => '以需求原文为准；原文没有说的，选最简单合理的做法') } : { action: 'approve' };
@@ -101,7 +101,7 @@ async function runSingle({ repo, homeDir, request }) {
   let error;
   try {
     const { value } = await runRole({
-      role: 'engineer', model: resolveModel('engineer', MODEL), modelName: MODEL, language: 'zh', instructions: SINGLE,
+      role: 'engineer', model: resolveModel('engineer', MODEL), modelName: MODEL, language: 'zh', mode: 'full', instructions: SINGLE,
       input: demo ? { request, currentTask: { id: 'T-1', title: request } } : { request },
       deliverables: {
         document: {
@@ -183,7 +183,7 @@ async function worker() {
     const place = prepare(job.name);
     let result;
     try {
-      result = await (job.mode === 'team' ? runTeam : runSingle)(place);
+      result = await (job.mode === 'single' ? runSingle(place) : runTeam(place, job.mode === 'lite' ? 'lite' : 'full'));
     } catch (error) {
       result = { tokens: 0, cost: 0, status: 'crashed', verdict: 'none', error: error.stack };
     }
@@ -204,10 +204,11 @@ for (const name of [...names, '合计']) {
     console.log(`| ${name} | ${mode} | ${list.filter(r => r.correct).length}/${list.length} | ${average(list, 'cost').toFixed(4)} | ${average(list, 'seconds').toFixed(0)} | ${average(list, 'tokens').toFixed(0)} |`);
   }
 }
-const team = results.filter(r => r.mode === 'team' && !r.skipped);
-console.log('\n团队结论与实际是否正确：');
-for (const verdict of ['merge', 'review', 'reject', 'none']) {
-  const list = team.filter(r => r.verdict === verdict);
-  if (list.length) console.log(`- ${verdict}：正确 ${list.filter(r => r.correct).length}，不正确 ${list.filter(r => !r.correct).length}`);
+for (const mode of MODES.filter(m => m !== 'single')) {
+  console.log(`\n${mode} 的结论与实际是否正确：`);
+  for (const verdict of ['merge', 'review', 'reject', 'none']) {
+    const list = results.filter(r => r.mode === mode && !r.skipped && r.verdict === verdict);
+    if (list.length) console.log(`- ${verdict}：正确 ${list.filter(r => r.correct).length}，不正确 ${list.filter(r => !r.correct).length}`);
+  }
 }
 console.log(`\n总费用估算 ${spent.toFixed(4)} USD，跳过 ${results.filter(r => r.skipped).length} 次，明细 ${out}`);

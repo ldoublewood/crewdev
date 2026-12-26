@@ -13,13 +13,13 @@ import { Worker, type WorkerOptions } from '../src/server/worker.js';
 import { git, goodRequirements, makeRepo, type Script } from '../test/helpers.js';
 import { destroyAll, docker } from '../test-sandbox/providers.js';
 import { startLocalGitHub } from '../src/demo/local-github.js';
-import { createDatabase, createServer, vault } from './helpers.js';
+import { createDatabase, createServer, DEFAULT_QUOTA } from './helpers.js';
 
-export const USER_KEY = 'sk-user-secret-0123456789abcdef';
+export const PLATFORM_KEY = 'sk-platform-secret-0123456789abcdef';
 export const requirements = [{ tool: 'submit_requirements', input: goodRequirements }];
 export const claim = (status: string, evidence: string[] = []) => ({ tool: 'submit_verification', input: { results: [{ criterionId: 'AC-1', status, evidence, notes: '' }] } });
 
-/** 一整套后台：数据库、模拟的 GitHub、接口、真实的 Docker 沙箱，和一个已登录并填好密钥的用户。 */
+/** 一整套后台：数据库、模拟的 GitHub、接口、真实的 Docker 沙箱，和一个已登录的用户。 */
 export async function startStack() {
   const [database, fake] = await Promise.all([createDatabase(), startLocalGitHub()]);
   const { db } = database;
@@ -44,7 +44,6 @@ export async function startStack() {
       git(repo, 'commit', '-qm', 'files', '--allow-empty');
       fake.repositories.splice(0, Infinity, { id: 1, installation: 11, fullName: 'alice/app', path: repo, access: { alice: 'admin' } });
       const alice = await server.logIn('alice');
-      await alice.put('/api/model-keys/deepseek', { key: USER_KEY });
       const [repository] = (await alice.get('/api/repositories')).body;
       const { id } = (await alice.post('/api/tasks', { repositoryId: repository.id, request: '需求', model: 'deepseek/deepseek-v4-flash', ...body })).body;
       const base = `/api/tasks/${id}`;
@@ -96,7 +95,7 @@ export async function startStack() {
       const calls: { role: Role; seen: string }[] = [];
       const queues = structuredClone({ productManager: requirements, ...script });
       const worker = new Worker({
-        db, progress, github: server.github, vault, provider: docker, dataDir, concurrency: 1, leaseMs: 6000, log: message => logs.push(message),
+        db, progress, github: server.github, modelKeys: new Map([['deepseek', PLATFORM_KEY]]), defaultQuota: DEFAULT_QUOTA, secrets: [PLATFORM_KEY], provider: docker, dataDir, concurrency: 1, leaseMs: 6000, log: message => logs.push(message),
         resolveModel: () => role =>
           new MastraLanguageModelV2Mock({
             doStream: async options => {

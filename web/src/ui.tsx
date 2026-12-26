@@ -1,5 +1,5 @@
 import type { AnchorHTMLAttributes, MouseEvent, ReactNode } from 'react';
-import type { Role, TaskStatus } from './api.js';
+import type { Repository, Role, TaskStatus } from './api.js';
 import { navigate } from './hooks.js';
 
 export const ROLE_NAMES: Record<Role, string> = { productManager: '产品经理', architect: '架构师', engineer: '工程师', tester: '测试员' };
@@ -22,6 +22,18 @@ export function Status({ status, cancelling }: { status: TaskStatus; cancelling?
 
 export function ErrorText({ children }: { children: ReactNode }) {
   return children ? <p className="error" role="alert">{children}</p> : null;
+}
+
+/** 用户授权了账号下的全部仓库时一直提醒，直到他缩小范围并刷新列表。 */
+export function BroadAccessWarning({ repositories }: { repositories: Repository[] }) {
+  const owners = [...new Set(repositories.filter(r => r.allGranted).map(r => r.fullName.split('/')[0]!))];
+  if (owners.length === 0) return null;
+  return <p className="error" role="alert">你把 {owners.join('、')} 的全部仓库都授权给了我们，包括以后新建的。建议改成只选测试仓库：在“<Link href="/settings">额度和仓库</Link>”页面打开 GitHub，选 Only select repositories，保存后回来点“刷新列表”。</p>;
+}
+
+/** 已用金额通常不到一美分，所以小额多显示两位。 */
+export function formatMoney(value: number): string {
+  return `$${value.toFixed(value > 0 && value < 0.1 ? 4 : 2)}`;
 }
 
 export function formatTime(value: string): string {

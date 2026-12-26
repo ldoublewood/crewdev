@@ -3,17 +3,21 @@ import { parseArgs, stripVTControlCharacters } from 'node:util';
 import { z } from 'zod';
 import { Database } from './database.js';
 import { createInvites, listInvites, revokeInvite, type Invite } from './invites.js';
+import { defaultQuotaSchema, listUsage, setQuota } from './quota.js';
 
 const USAGE = `用法：
   crewdev-admin invite create [--count 数量] [--days 有效天数] [--note 备注]   生成邀请码，默认 1 个、30 天
   crewdev-admin invite list                                                   查看全部邀请码的使用情况
-  crewdev-admin invite revoke <编号>                                          作废还没有使用的邀请码`;
+  crewdev-admin invite revoke <编号>                                          作废还没有使用的邀请码
+  crewdev-admin user list                                                     查看每个用户的用量和额度（美元）
+  crewdev-admin user quota <GitHub 用户名> <金额|default>                     设置某个用户的总额度，0 表示停用，default 恢复默认`;
 const STATUS: Record<Invite['status'], string> = { unused: '未使用', used: '已使用', expired: '已过期', revoked: '已作废' };
 
 /** 管理命令，在后台所在的机器上运行。能运行它的人本来就能访问数据库，所以不需要另外登录。 */
 async function main(args: string[], db: Database): Promise<number> {
   const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { count: { type: 'string', default: '1' }, days: { type: 'string', default: '30' }, note: { type: 'string', default: '' } } });
   const [subject, action, target, ...extra] = positionals;
+  if (subject === 'user') return manageUsers(positionals.slice(1), db);
   if (subject !== 'invite' || extra.length > 0 || (action !== 'revoke' && target !== undefined)) throw new UsageError();
 
   if (action === 'create') {
@@ -43,6 +47,26 @@ async function main(args: string[], db: Database): Promise<number> {
     return 1;
   }
   throw new UsageError();
+}
+
+async function manageUsers([action, login, amount, ...extra]: string[], db: Database): Promise<number> {
+  const defaultLimit = defaultQuotaSchema.parse(process.env['USER_QUOTA_USD'] || undefined);
+  if (action === 'list' && login === undefined) {
+    const users = await db.asSystem(query => listUsage(query, defaultLimit));
+    if (users.length === 0) console.log('还没有用户。');
+    for (const { login, used, limit, isDefault, tasks } of users) console.log(`${login}  已用 $${used.toFixed(4)} / $${limit.toFixed(2)}${isDefault ? '（默认）' : ''}  ${tasks} 个任务${limit === 0 ? '  已停用' : used >= limit ? '  额度已用完' : ''}`);
+    console.log(`\n合计已用 $${users.reduce((sum, user) => sum + user.used, 0).toFixed(4)}`);
+    return 0;
+  }
+  if (action !== 'quota' || !login || amount === undefined || extra.length > 0) throw new UsageError();
+  if (amount !== 'default' && !/^\d{1,6}(\.\d{1,4})?$/.test(amount)) throw new UsageError('金额应为不小于 0 的数字，最多 4 位小数');
+  const matched = await db.asSystem(query => setQuota(query, login, amount === 'default' ? null : Number(amount)));
+  if (matched === 1) {
+    console.log(`${login} 的总额度已改为 $${(amount === 'default' ? defaultLimit : Number(amount)).toFixed(2)}，立即生效。因额度用完而停下的任务，用户点“继续任务”后会接着做。`);
+    return 0;
+  }
+  console.error(matched === 0 ? `没有找到用户 ${login}。` : `有 ${matched} 个用户的名字都是 ${login}（其中有人改过名），没有修改。请让他们重新登录后再试。`);
+  return 1;
 }
 
 class UsageError extends Error {}

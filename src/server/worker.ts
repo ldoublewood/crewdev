@@ -5,6 +5,7 @@ import type { ApprovalAnswer } from '../engine/approvals.js';
 import type { BudgetAnswer } from '../engine/budget/budget-guard.js';
 import { configSchema, type TaskMode } from '../engine/config/config.js';
 import { git } from '../engine/git/repository.js';
+import { CrewError } from '../engine/errors.js';
 import type { UserResponse } from '../engine/prompts.js';
 import type { Report } from '../engine/report/build-report.js';
 import { renderSummary } from '../engine/report/render-markdown.js';
@@ -14,9 +15,9 @@ import { SandboxBackend, type CodeSource } from '../sandbox/sandbox-backend.js';
 import { SandboxGoneError, type SandboxProvider } from '../sandbox/types.js';
 import type { Database } from './database.js';
 import type { GitHub, GitHubUser } from './github.js';
-import type { KeyVault } from './key-vault.js';
-import { userModels } from './models.js';
+import { platformModels, type ModelKeys } from './models.js';
 import { assertLease, LeaseLostError, PgTaskStore } from './pg-task-store.js';
+import { isExhausted, QUOTA_EXHAUSTED, readQuota } from './quota.js';
 import { createSecretFilter } from './redact.js';
 
 export interface WorkerOptions {
@@ -24,7 +25,10 @@ export interface WorkerOptions {
   /** 工作流进度的存储，所有任务共用。 */
   progress: PostgresStore;
   github: Pick<GitHub, 'source' | 'publish'>;
-  vault: KeyVault;
+  /** 平台支付模型费用的密钥。 */
+  modelKeys: ModelKeys;
+  /** 没有单独设置的用户的额度（美元）。 */
+  defaultQuota: number;
   provider: SandboxProvider;
   /** 存放可信仓库的目录，需要备份。 */
   dataDir: string;
@@ -40,7 +44,7 @@ export interface WorkerOptions {
   secrets?: string[];
   log?: (message: string) => void;
   /** 替换模型，供测试使用。 */
-  resolveModel?: typeof userModels;
+  resolveModel?: typeof platformModels;
 }
 
 interface Claim {
@@ -59,8 +63,6 @@ interface Claim {
 interface OpenTask {
   store: PgTaskStore;
   backend: SandboxBackend;
-  keys: ReadonlyMap<string, string>;
-  redact: (text: string) => string;
 }
 
 type FinalStatus = 'completed' | 'failed' | 'cancelled';
@@ -275,13 +277,11 @@ export class Worker {
   /** 打开任务并保持租约，直到 work 结束。租约失效或用户取消时调用 on 里的函数。 */
   private async withTask(claim: Claim, on: { lost?: () => void; cancel?: () => void }, work: (task: OpenTask) => Promise<void>): Promise<void> {
     const { db, provider, github } = this.options;
-    const keys = await this.openKeys(claim.userId);
-    const redact = createSecretFilter([...keys.values(), ...(this.options.secrets ?? [])]);
-    const store = await PgTaskStore.open({ db, taskId: claim.id, userId: claim.userId, leaseToken: claim.token, tasksDir: join(this.options.dataDir, 'tasks'), redact, onLost: () => on.lost?.() });
+    const store = await PgTaskStore.open({ db, taskId: claim.id, userId: claim.userId, leaseToken: claim.token, tasksDir: join(this.options.dataDir, 'tasks'), redact: this.filter, onLost: () => on.lost?.() });
     const heartbeat = this.keepLease(claim, store, () => on.cancel?.());
     try {
       const backend = new SandboxBackend({ provider, source: this.checkedSource(claim, github), isOwner: () => this.ownsLease(claim) });
-      await work({ store, backend, keys, redact });
+      await work({ store, backend });
     } finally {
       clearInterval(heartbeat);
     }
@@ -297,12 +297,13 @@ export class Worker {
       cancelled = true;
       interrupt();
     };
-    await this.withTask(claim, { lost: () => interrupt(), cancel: onCancel }, async ({ store, backend, keys, redact }) => {
+    await this.withTask(claim, { lost: () => interrupt(), cancel: onCancel }, async ({ store, backend }) => {
       const runner = new TaskRunner({
         backend,
-        redact,
+        redact: this.filter,
         waitInPlace: false,
-        resolveModel: (this.options.resolveModel ?? userModels)(keys),
+        resolveModel: (this.options.resolveModel ?? platformModels)(this.options.modelKeys),
+        beforeModelCall: () => this.checkQuota(claim.userId),
         createStorage: () => ({ store: progress, close: async () => {} }),
         onEvent: event => {
           if (event.type !== 'role_started' || started) return;
@@ -321,7 +322,7 @@ export class Worker {
 
       const end = async (ending: Ending) => {
         await store.flush();
-        await this.finish(claim, ending, redact);
+        await this.finish(claim, ending);
       };
       const endEarly = async (status: 'failed' | 'cancelled', error?: string) => {
         await backend.release(store);
@@ -345,6 +346,8 @@ export class Worker {
       const outcome = await this.advance(claim, runner, store, () => halted);
       if (outcome.status === 'interrupted' && cancelled) return await endEarly('cancelled');
       if (outcome.status === 'completed' || outcome.status === 'failed') await this.savePatch(store);
+      // 平台的密钥失效或余额不足要由管理员处理，所以日志里也要能看到。
+      if (outcome.status === 'interrupted' && outcome.error) this.log(`任务 ${claim.id} 停下等待处理：${outcome.error}`);
       await end(toEnding(outcome, store));
     });
   }
@@ -412,29 +415,19 @@ export class Worker {
   }
 
   /** 更新任务状态并交还租约。待处理事项在同一个事务里出现，所以用户能答复时，沙箱一定已经暂停。 */
-  private async finish(claim: Claim, ending: Ending, redact: (text: string) => string): Promise<void> {
+  private async finish(claim: Claim, ending: Ending): Promise<void> {
     await this.options.db.asSystem(async query => {
       await assertLease(query, claim.id, claim.token);
-      if (ending.status === 'waiting') await query('insert into prompts (task_id, user_id, id, kind, payload) values ($1, $2, $3, $4, $5) on conflict do nothing', [claim.id, claim.userId, ending.prompt.id, ending.prompt.kind, redact(JSON.stringify(ending.prompt.payload))]);
+      if (ending.status === 'waiting') await query('insert into prompts (task_id, user_id, id, kind, payload) values ($1, $2, $3, $4, $5) on conflict do nothing', [claim.id, claim.userId, ending.prompt.id, ending.prompt.kind, this.filter(JSON.stringify(ending.prompt.payload))]);
       else if (ending.status !== 'queued') await query(`update prompts set status = 'cancelled' where task_id = $1 and status = 'pending'`, [claim.id]);
-      await query(`update tasks set status = $2, error = $3, lease_token = null, lease_until = null, crashes = 0, updated_at = now() where id = $1`, [claim.id, ending.status, 'error' in ending && ending.error ? redact(ending.error) : null]);
+      await query(`update tasks set status = $2, error = $3, lease_token = null, lease_until = null, crashes = 0, updated_at = now() where id = $1`, [claim.id, ending.status, 'error' in ending && ending.error ? this.filter(ending.error) : null]);
     });
   }
 
-  private async openKeys(userId: string): Promise<Map<string, string>> {
-    const rows = await this.options.db.asSystem(query =>
-      query<{ provider: string; wrapped_key: Buffer; ciphertext: Buffer }>('select provider, wrapped_key, ciphertext from model_keys where user_id = $1', [userId]),
-    );
-    const keys = new Map<string, string>();
-    for (const { provider, wrapped_key: wrappedKey, ciphertext } of rows) {
-      try {
-        keys.set(provider, this.options.vault.open(userId, provider, { wrappedKey, ciphertext }));
-      } catch {
-        // 主密钥换过或数据损坏。当作没有这个密钥，任务会停下来请用户重新填写。
-        this.log(`无法解密用户 ${userId} 的 ${provider} 密钥`);
-      }
-    }
-    return keys;
+  /** 按用户所有任务的合计检查额度。同时运行的任务各自最多再完成一次调用，所以可能略微超出。 */
+  private async checkQuota(userId: string): Promise<void> {
+    const quota = await this.options.db.asSystem(query => readQuota(query, userId, this.options.defaultQuota));
+    if (isExhausted(quota)) throw new CrewError('QUOTA_EXHAUSTED', QUOTA_EXHAUSTED);
   }
 
   /** 保存完整的代码改动，用户不用等推送就能查看。 */

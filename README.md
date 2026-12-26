@@ -24,7 +24,7 @@ AI 写代码很快，难的是判断“这次能不能合并”。crewdev 的重
 | | 适合 | 需要准备 |
 |---|---|---|
 | [演示模式](#一分钟看演示) | 快速了解，或演示给别人看 | Docker |
-| [网页版](docs/install.md#网页版) | 连接自己的 GitHub 仓库，在网页上操作 | Docker、GitHub 账号、模型密钥 |
+| [网页版](docs/install.md#网页版) | 连接自己的 GitHub 仓库，在网页上操作 | Docker、GitHub 账号、DeepSeek 密钥（部署的人提供，用户不需要） |
 | [本机命令行](docs/install.md#本机命令行) | 在本机仓库里直接用，不需要 GitHub | 模型密钥 |
 
 前两种只需要 Docker；本机命令行需要 Node.js 22.13 以上。演示、开发和生产环境共用同一份 `docker-compose.yml`，用 `.env` 切换。

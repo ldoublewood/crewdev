@@ -29,6 +29,6 @@ it('演示的剧情：测试员发现故意留下的错误，返工一次后建�
 it('正式后台不能选用模拟模型', async () => {
   const t = await stack.newTask();
   const [repository] = (await t.alice.get('/api/repositories')).body;
-  expect((await t.alice.post('/api/tasks', { repositoryId: repository.id, request: 'x', model: 'demo/scripted' })).body.error.code).toBe('MODEL_KEY_MISSING');
+  expect((await t.alice.post('/api/tasks', { repositoryId: repository.id, request: 'x', model: 'demo/scripted' })).body.error.code).toBe('MODEL_UNAVAILABLE');
   expect((await t.alice.get('/api/me')).body.demo).toBe(false);
 });

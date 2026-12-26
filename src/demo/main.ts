@@ -1,12 +1,11 @@
 import { execFileSync } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
 import { cpSync, mkdirSync, rmSync } from 'node:fs';
 import { createServer, request as forward } from 'node:http';
 import { join } from 'node:path';
 import pg from 'pg';
 import { DEMO_MODEL } from '../engine/config/config.js';
 import { DockerProvider } from '../sandbox/docker.js';
-import { userModels } from '../server/models.js';
+import { platformModels } from '../server/models.js';
 import { startServer, stopOnSignal } from '../server/start.js';
 import { startLocalGitHub } from './local-github.js';
 import { createScriptedModel } from './scripted-model.js';
@@ -17,7 +16,8 @@ import { createScriptedModel } from './scripted-model.js';
  */
 const DATABASE = 'crewdev_demo';
 const GITHUB_PATH = '/demo-github';
-const { DATABASE_URL, DATA_DIR = '', PORT = '8787', HOST = '127.0.0.1', SANDBOX_NAMESPACE = 'crewdev', SANDBOX_IMAGE = 'crewdev-sandbox:dev' } = process.env;
+const { DATABASE_URL, DATA_DIR = '', PORT = '8787', HOST = '127.0.0.1', SANDBOX_NAMESPACE = 'crewdev', SANDBOX_IMAGE = 'crewdev-sandbox:dev', PLATFORM_DEEPSEEK_API_KEY: modelKey } = process.env;
+delete process.env['PLATFORM_DEEPSEEK_API_KEY'];
 if (!DATABASE_URL || !DATA_DIR.startsWith('/')) throw new Error('演示模式需要 DATABASE_URL 和 DATA_DIR');
 // 浏览器按主机名区分登录状态。固定用 localhost，不会和正式使用的 127.0.0.1 互相影响。
 const publicUrl = `http://localhost:${PORT}`;
@@ -48,7 +48,9 @@ const APP_PORT = Number(PORT) + 1;
 const { stop } = await startServer(
   {
     databaseUrl: databaseUrl.href,
-    masterKey: randomBytes(32),
+    // 填写了密钥时，演示里也可以选用真实模型
+    modelKeys: new Map(modelKey ? [['deepseek', modelKey]] : []),
+    defaultQuota: 1,
     publicUrl,
     port: APP_PORT,
     host: '127.0.0.1',
@@ -59,9 +61,9 @@ const { stop } = await startServer(
     installUrl: `${publicUrl}/settings`,
     github: github.options,
     provider,
-    secrets: [],
+    secrets: modelKey ? [modelKey] : [],
   },
-  { role: 'all', demo: { resolveModel: keys => (role, model) => (model === DEMO_MODEL ? createScriptedModel(role) : userModels(keys)(role, model)) } },
+  { role: 'all', demo: { resolveModel: keys => (role, model) => (model === DEMO_MODEL ? createScriptedModel(role) : platformModels(keys)(role, model)) } },
 );
 
 // 模拟的 GitHub 和后台共用一个端口，这样只需要开放一个。

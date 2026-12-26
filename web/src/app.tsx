@@ -46,7 +46,7 @@ export function App() {
         <Link href="/" className="brand"><img src="/icon.svg" alt="" width="20" height="20" />crewdev</Link>
         <nav>
           <Link href="/" aria-current={url.pathname === '/' ? 'page' : undefined}>任务</Link>
-          <Link href="/settings" aria-current={url.pathname === '/settings' ? 'page' : undefined}>密钥和仓库</Link>
+          <Link href="/settings" aria-current={url.pathname === '/settings' ? 'page' : undefined}>额度和仓库</Link>
         </nav>
         <span className="who">{me.login}<button type="button" className="quiet" onClick={() => void logOut()}>退出</button></span>
       </header>

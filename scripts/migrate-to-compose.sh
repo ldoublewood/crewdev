@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 把以前用 scripts/cloud-dev.mjs 启动的网页版迁移到 docker compose。只需要运行一次。
-# 会保留登录状态、任务、模型密钥和 GitHub App；旧的数据库和文件不会删除。
+# 会保留登录状态、任务和 GitHub App；旧的数据库和文件不会删除。
 set -euo pipefail
 cd "$(dirname "$0")/.."
 old=${OLD:-crewdev-dev-pg}
@@ -16,7 +16,7 @@ echo '生成 .env……'
 umask 077
 cp .env.example .env
 set_value() { sed -i "s|^$1=.*|$1=$2|" .env; }
-for name in GITHUB_APP_SLUG GITHUB_APP_ID GITHUB_CLIENT_ID GITHUB_CLIENT_SECRET ALLOWED_LOGINS MASTER_KEY; do set_value "$name" "${!name}"; done
+for name in GITHUB_APP_SLUG GITHUB_APP_ID GITHUB_CLIENT_ID GITHUB_CLIENT_SECRET ALLOWED_LOGINS; do set_value "$name" "${!name}"; done
 set_value GITHUB_PRIVATE_KEY_BASE64 "$(base64 -w0 "$GITHUB_PRIVATE_KEY_FILE")"
 endpoint=${DOCKER_HOST:-$(docker context inspect --format '{{.Endpoints.docker.Host}}')}
 set_value SANDBOX_DOCKER_SOCKET "${endpoint#unix://}"

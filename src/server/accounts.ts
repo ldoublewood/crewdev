@@ -64,9 +64,9 @@ export class Accounts {
       await query('update repositories set authorized = false where user_id = $1', [userId]);
       for (const repo of repositories.slice(0, MAX_REPOSITORIES)) {
         await query(
-          `insert into repositories (user_id, github_id, installation_id, full_name, private) values ($1, $2, $3, $4, $5)
-           on conflict (user_id, github_id) do update set installation_id = excluded.installation_id, full_name = excluded.full_name, private = excluded.private, authorized = true`,
-          [userId, repo.id, repo.installationId, repo.fullName, repo.private],
+          `insert into repositories (user_id, github_id, installation_id, full_name, private, all_granted) values ($1, $2, $3, $4, $5, $6)
+           on conflict (user_id, github_id) do update set installation_id = excluded.installation_id, full_name = excluded.full_name, private = excluded.private, all_granted = excluded.all_granted, authorized = true`,
+          [userId, repo.id, repo.installationId, repo.fullName, repo.private, repo.allGranted],
         );
       }
       return createSession(query, userId, 'login');

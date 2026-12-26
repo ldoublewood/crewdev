@@ -47,6 +47,7 @@ pre { overflow-x: auto; }
 section { display: grid; gap: 0.75rem; }
 
 .demo-banner { padding: 0.5rem 1.5rem; color: #fff; background: var(--architect); }
+.caution { display: grid; gap: 0.5rem; padding: 1rem 1.25rem; background: var(--yours-soft); border-left: 10px solid var(--yours); }
 
 /* 表单 */
 button, .button { display: inline-block; font: inherit; font-weight: 600; color: var(--ink); background: var(--sheet); border: 1px solid var(--ink); border-radius: 4px; padding: 0.4rem 1rem; cursor: pointer; text-decoration: none; }

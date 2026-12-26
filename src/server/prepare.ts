@@ -26,7 +26,7 @@ export function assertDeploymentIsSafe(env: NodeJS.ProcessEnv): void {
   const problems = [
     url.protocol !== 'https:' && 'PUBLIC_URL 必须以 https:// 开头，否则登录信息会被别人截获',
     env['DATABASE_URL']?.includes(DEV_DATABASE_PASSWORD) && 'DB_PASSWORD 还是开发用的默认密码，请用 openssl rand -hex 24 生成新的',
-    !env['MASTER_KEY'] && 'MASTER_KEY 必须填写，请用 openssl rand -base64 32 生成，并另外保存一份',
+    !env['PLATFORM_DEEPSEEK_API_KEY'] && 'PLATFORM_DEEPSEEK_API_KEY 必须填写，用户的模型费用由它支付。请单独开一个只放少量余额的账号',
     ...(env['SANDBOX_PROVIDER'] === 'e2b'
       ? []
       : [
@@ -48,7 +48,7 @@ export function assertDockerIsReachable(env: NodeJS.ProcessEnv): void {
 }
 
 /**
- * 补齐没有填写的配置：主密钥自动生成，GitHub App 引导用户在网页上创建。都保存在数据目录里，下次直接使用。
+ * 补齐没有填写的配置：引导用户在网页上创建 GitHub App，保存在数据目录里，下次直接使用。
  * 返回补齐后的环境变量，交给 loadConfig 检查。
  */
 export async function prepareEnvironment(source: NodeJS.ProcessEnv, log: (message: string) => void): Promise<NodeJS.ProcessEnv> {
@@ -61,11 +61,6 @@ export async function prepareEnvironment(source: NodeJS.ProcessEnv, log: (messag
   mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
   const save = (path: string, content: string) => writeFileSync(path, content, { mode: 0o600 });
 
-  if (!source['MASTER_KEY']) {
-    const path = join(DATA_DIR, 'master.key');
-    if (!existsSync(path)) save(path, randomBytes(32).toString('base64'));
-    source['MASTER_KEY'] = readFileSync(path, 'utf8');
-  }
   if (source['GITHUB_APP_ID']) {
     const key = source['GITHUB_PRIVATE_KEY_BASE64'];
     if (key) {

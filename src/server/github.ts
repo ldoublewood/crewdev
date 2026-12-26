@@ -26,6 +26,8 @@ export interface GitHubRepository {
   installationId: number;
   fullName: string;
   private: boolean;
+  /** 用户把账号下的全部仓库都授权给了 App，而不是只选了几个。 */
+  allGranted: boolean;
 }
 
 export interface PullRequest {
@@ -89,14 +91,14 @@ export class GitHub {
    * 实测用户接口会返回账号下的全部仓库，包括没有授权给 App 的，所以还要以 App 自己能访问的范围为准。
    */
   async repositories(userToken: string): Promise<GitHubRepository[]> {
-    const installations = await this.pages(userToken, '/user/installations', z.object({ installations: z.array(z.object({ id: z.number() })) }).transform(b => b.installations));
+    const installations = await this.pages(userToken, '/user/installations', z.object({ installations: z.array(z.object({ id: z.number(), repository_selection: z.string().optional() })) }).transform(b => b.installations));
     const lists = await Promise.all(
-      installations.map(async ({ id }) => {
+      installations.map(async ({ id, repository_selection: selection }) => {
         const list = z.object({ repositories: z.array(repositorySchema) }).transform(b => b.repositories);
         const appToken = await this.installationToken(id, { permissions: { metadata: 'read' } });
         const [visible, granted] = await Promise.all([this.pages(userToken, `/user/installations/${id}/repositories`, list), this.pages(appToken, '/installation/repositories', list)]);
         const allowed = new Set(granted.map(r => r.id));
-        return visible.filter(r => allowed.has(r.id)).map(r => ({ id: r.id, installationId: id, fullName: r.full_name, private: r.private }));
+        return visible.filter(r => allowed.has(r.id)).map(r => ({ id: r.id, installationId: id, fullName: r.full_name, private: r.private, allGranted: selection === 'all' }));
       }),
     );
     return lists.flat();
@@ -196,7 +198,7 @@ export class GitHub {
   private async repositoryToken(repository: { installationId: number; githubId: number }, permissions: Record<string, 'read' | 'write'>): Promise<string> {
     return this.installationToken(repository.installationId, { repository_ids: [repository.githubId], permissions }).catch((error: unknown) => {
       if (!(error instanceof GitHubError) || (error.status !== 422 && error.status !== 404)) throw error;
-      throw new GitHubError('GitHub App 不能访问这个仓库，或者缺少需要的权限。请在“密钥和仓库”页面重新选择仓库，再点“刷新列表”', error.status);
+      throw new GitHubError('GitHub App 不能访问这个仓库，或者缺少需要的权限。请在“额度和仓库”页面重新选择仓库，再点“刷新列表”', error.status);
     });
   }
 

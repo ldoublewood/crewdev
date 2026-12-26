@@ -5,12 +5,11 @@ import { Accounts, type Registration } from '../src/server/accounts.js';
 import { createApp } from '../src/server/app.js';
 import { Database } from '../src/server/database.js';
 import { GitHub } from '../src/server/github.js';
-import { KeyVault } from '../src/server/key-vault.js';
 import type { LocalGitHub } from '../src/demo/local-github.js';
 
 export const ORIGIN = 'http://crew.test';
-export const masterKey = randomBytes(32);
-export const vault = new KeyVault(masterKey);
+export const MODEL = 'deepseek/deepseek-v4-flash';
+export const DEFAULT_QUOTA = 10;
 
 /** 建立一个独立的数据库。连接用的是普通用户而不是超级用户，和正式部署一样。 */
 export async function createDatabase() {
@@ -41,10 +40,10 @@ export async function createDatabase() {
   };
 }
 
-export function createServer(db: Database, fake: LocalGitHub, { registration = { mode: 'closed', allowedLogins: ['alice', 'bob'] }, publicUrl = ORIGIN, webDir }: { registration?: Registration; publicUrl?: string; webDir?: string } = {}) {
+export function createServer(db: Database, fake: LocalGitHub, { registration = { mode: 'closed', allowedLogins: ['alice', 'bob'] }, publicUrl = ORIGIN, webDir, models = [MODEL] }: { models?: string[]; registration?: Registration; publicUrl?: string; webDir?: string } = {}) {
   const github = new GitHub(fake.options);
   const logs: string[] = [];
-  const app = createApp({ db, accounts: new Accounts(db, registration), github, vault, publicUrl, webDir, installUrl: 'https://github.com/apps/test/installations/new', log: message => logs.push(message) });
+  const app = createApp({ db, accounts: new Accounts(db, registration), github, models, defaultQuota: DEFAULT_QUOTA, publicUrl, webDir, installUrl: 'https://github.com/apps/test/installations/new', log: message => logs.push(message) });
 
   /** 走完真实的登录流程，返回一个已登录的客户端。 */
   const logIn = async (login: string, invite = '') => {

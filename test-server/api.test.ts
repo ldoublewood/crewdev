@@ -1,14 +1,13 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { assertRegistrationIsSafe } from '../src/server/accounts.js';
 import { startLocalGitHub, type LocalGitHub } from '../src/demo/local-github.js';
-import { createDatabase, createServer, ORIGIN, vault, type Client } from './helpers.js';
+import { createDatabase, createServer, MODEL, ORIGIN, type Client } from './helpers.js';
 
 let database: Awaited<ReturnType<typeof createDatabase>>;
 let fake: LocalGitHub;
 let server: ReturnType<typeof createServer>;
 let alice: Client;
 let bob: Client;
-const ALICE_KEY = 'sk-alice-0123456789abcdefWXYZ';
 
 beforeAll(async () => {
   [database, fake] = await Promise.all([createDatabase(), startLocalGitHub()]);
@@ -18,7 +17,6 @@ beforeAll(async () => {
   );
   server = createServer(database.db, fake);
   [alice, bob] = await Promise.all([server.logIn('alice'), server.logIn('bob')]);
-  await alice.put('/api/model-keys/deepseek', { key: ALICE_KEY });
 });
 afterAll(async () => {
   await fake?.close();
@@ -42,7 +40,7 @@ const fillTask = (taskId: string) =>
 
 describe('登录', () => {
   it('没有登录时所有接口都拒绝', async () => {
-    for (const path of ['/api/me', '/api/tasks', '/api/repositories', '/api/model-keys', '/api/tasks/x/events']) expect((await server.app.request(path)).status).toBe(401);
+    for (const path of ['/api/me', '/api/tasks', '/api/repositories', '/api/quota', '/api/tasks/x/events']) expect((await server.app.request(path)).status).toBe(401);
     expect((await server.app.request('/api/me', { headers: { cookie: 'session=伪造'.replace('伪造', 'x'.repeat(43)) } })).status).toBe(401);
   });
 
@@ -74,7 +72,7 @@ describe('登录', () => {
 
   it('其他网站发起的修改请求被拒绝', async () => {
     for (const origin of ['https://evil.example', undefined]) {
-      const response = await server.app.request('/api/model-keys/deepseek', { method: 'DELETE', headers: { cookie: alice.cookie, ...(origin ? { origin } : {}) } });
+      const response = await server.app.request('/api/tasks/x/cancel', { method: 'POST', headers: { cookie: alice.cookie, ...(origin ? { origin } : {}) } });
       expect(response.status).toBe(403);
     }
   });
@@ -106,48 +104,19 @@ describe('公开注册', () => {
   });
 });
 
-describe('模型密钥', () => {
-  it('加密保存，只返回末尾几位；可以更换和删除，并留下记录', async () => {
-    const client = await server.logIn('bob');
-    const first = 'sk-bob-first-0123456789abcd1111';
-    expect((await client.put('/api/model-keys/openai', { key: first })).body).toEqual({ provider: 'openai', hint: '1111' });
-    await client.put('/api/model-keys/openai', { key: 'sk-bob-second-0123456789abc2222' });
-    const list = await client.get('/api/model-keys');
-    expect(list.body).toMatchObject([{ provider: 'openai', hint: '2222' }]);
-    expect(Object.keys(list.body[0]).sort()).toEqual(['hint', 'provider', 'updatedAt']);
-    const [row] = await database.db.asSystem(query => query<any>(`select * from model_keys where provider = 'openai'`));
-    expect(JSON.stringify(row) + row.ciphertext.toString('latin1')).not.toContain('second');
-    expect(vault.open(row.user_id, 'openai', { wrappedKey: row.wrapped_key, ciphertext: row.ciphertext })).toBe('sk-bob-second-0123456789abc2222');
-    // 搬到别人名下，或者换成别的供应商，都解不开
-    expect(() => vault.open('00000000-0000-0000-0000-000000000000', 'openai', { wrappedKey: row.wrapped_key, ciphertext: row.ciphertext })).toThrow();
-    expect(() => vault.open(row.user_id, 'deepseek', { wrappedKey: row.wrapped_key, ciphertext: row.ciphertext })).toThrow();
-    expect((await client.delete('/api/model-keys/openai')).status).toBe(200);
-    expect((await client.get('/api/model-keys')).body).toEqual([]);
-    const audit = await database.db.asSystem(query => query<any>(`select action, detail from audit_log where action like 'model-key%' and user_id = $1 order by id`, [row.user_id]));
-    expect(audit.map(a => a.action)).toEqual(['model-key.save', 'model-key.save', 'model-key.delete']);
-    expect(JSON.stringify(audit)).not.toContain('sk-');
-  });
-
-  it('不支持的厂商、过短或含特殊字符的密钥被拒绝，错误里不带出密钥', async () => {
-    expect((await alice.put('/api/model-keys/unknown', { key: ALICE_KEY })).status).toBe(400);
-    const bad = await alice.put('/api/model-keys/openai', { key: 'sk-"quote"-0123456789abcdef' });
-    expect(bad.status).toBe(400);
-    expect(JSON.stringify(bad.body) + server.logs.join()).not.toContain('0123456789abcdef');
-  });
-});
-
 describe('任务', () => {
-  it('没有对应的密钥时不能新建；模型和字段都要合法', async () => {
+  it('只能选用平台提供的模型；字段都要合法', async () => {
     const repositoryId = await repositoryOf(alice);
-    expect((await alice.post('/api/tasks', { repositoryId, request: 'x', model: 'openai/gpt' })).body.error.code).toBe('MODEL_KEY_MISSING');
-    expect((await alice.post('/api/tasks', { repositoryId, request: 'x', model: 'deepseek/x', status: 'completed' })).status).toBe(400);
-    expect((await alice.post('/api/tasks', { repositoryId, request: ' ', model: 'deepseek/x' })).status).toBe(400);
+    for (const model of ['openai/gpt', 'deepseek/other']) expect((await alice.post('/api/tasks', { repositoryId, request: 'x', model })).body.error.code).toBe('MODEL_UNAVAILABLE');
+    expect((await alice.post('/api/tasks', { repositoryId, request: 'x', model: MODEL, status: 'completed' })).status).toBe(400);
+    expect((await alice.post('/api/tasks', { repositoryId, request: ' ', model: MODEL })).status).toBe(400);
+    expect((await alice.get('/api/me')).body.models).toEqual([MODEL]);
   });
 
-  it('不知道价格的模型不能设置费用上限，免得用户误以为有保护', async () => {
-    const task = { repositoryId: await repositoryOf(alice), request: 'x', model: 'deepseek/other' };
-    expect((await alice.post('/api/tasks', { ...task, budget: { maxCost: 1, maxTokens: null } })).body.error.code).toBe('NO_PRICE');
-    expect((await alice.post('/api/tasks', { ...task, budget: { maxCost: null, maxTokens: 1000 } })).status).toBe(201);
+  it('平台没有配置模型时，说明要由管理员处理', async () => {
+    const client = await createServer(database.db, fake, { models: [] }).logIn('alice');
+    const { body } = await client.post('/api/tasks', { repositoryId: await repositoryOf(client), request: 'x', model: MODEL });
+    expect(body.error).toMatchObject({ code: 'MODEL_UNAVAILABLE', message: expect.stringContaining('管理员') });
   });
 
   it('事件从指定的序号之后补齐', async () => {
@@ -198,15 +167,9 @@ describe('用户之间互相隔离', () => {
     expect((await alice.get(`/api/tasks/${id}`)).body).toMatchObject({ status: 'waiting', cancelRequested: false, prompts: [{ id: 'p1' }] });
   });
 
-  it('乙看不到、用不了也删不掉甲的密钥和仓库', async () => {
-    expect((await bob.get('/api/model-keys')).body).toEqual([]);
-    expect((await bob.delete('/api/model-keys/deepseek')).status).toBe(404);
+  it('乙看不到、也用不了甲的仓库', async () => {
     expect((await bob.get('/api/repositories')).body).toMatchObject([{ fullName: 'bob/app' }]);
-    expect((await bob.post('/api/tasks', { repositoryId: await repositoryOf(bob), request: 'x', model: 'deepseek/x' })).body.error.code).toBe('MODEL_KEY_MISSING');
-    await bob.put('/api/model-keys/deepseek', { key: 'sk-bob-own-0123456789abcdef' });
-    expect((await bob.post('/api/tasks', { repositoryId: await repositoryOf(alice), request: 'x', model: 'deepseek/x' })).status).toBe(404);
-    expect((await alice.get('/api/model-keys')).body).toMatchObject([{ hint: 'WXYZ' }]);
-    await bob.delete('/api/model-keys/deepseek');
+    expect((await bob.post('/api/tasks', { repositoryId: await repositoryOf(alice), request: 'x', model: MODEL })).status).toBe(404);
   });
 
   it('每个带任务编号的接口都检查过归属', async () => {
@@ -225,20 +188,20 @@ describe('用户之间互相隔离', () => {
   it('即使查询漏写了用户条件，数据库也只返回自己的数据，并拒绝写入别人名下', async () => {
     const id = await newTask(alice);
     await fillTask(id);
-    const [aliceId, bobId] = [(await alice.get('/api/me')).body.id, (await bob.get('/api/me')).body.id];
+    await database.db.asSystem(query => query(`insert into usage_records (task_id, seq, user_id, model, cost) select id, 1, user_id, 'x', 0.5 from tasks where id = $1`, [id]));
+    const bobId = (await bob.get('/api/me')).body.id;
     await database.db.asUser(bobId, async query => {
       for (const table of ['task_state', 'task_log', 'prompts']) expect(await query(`select * from ${table}`)).toEqual([]);
       expect(await query('select id from tasks where id = $1', [id])).toEqual([]);
-      expect(await query('select provider from model_keys')).toEqual([]);
+      expect(await query('select cost from usage_records')).toEqual([]);
       expect(await query('select login from users')).toEqual([{ login: 'bob' }]);
       expect(await query('update tasks set cancel_requested = true where id = $1 returning id', [id])).toEqual([]);
     });
     const attempt = (sql: string, values: unknown[] = []) => database.db.asUser(bobId, query => query(sql, values));
-    await expect(attempt(`insert into model_keys (user_id, provider, hint, wrapped_key, ciphertext) values ($1, 'openai', '', '', '')`, [aliceId])).rejects.toThrow('row-level security');
     const [repo] = (await alice.get('/api/repositories')).body;
     await expect(attempt(`insert into tasks (id, user_id, repository_id, request, mode, config) values ('x', $1, $2, '', 'lite', '{}')`, [bobId, repo.id])).rejects.toThrow('foreign key');
-    // 网页接口使用的身份读不到会话、密文，也改不了租约
-    for (const sql of ['select * from sessions', 'select ciphertext from model_keys', 'select lease_token from tasks', 'update tasks set lease_token = null', 'delete from tasks', `insert into task_state values ('x', '${bobId}', 'k', 'v')`]) {
+    // 网页接口使用的身份读不到会话，也改不了租约、额度和用量
+    for (const sql of ['select * from sessions', 'update users set quota = 1000', 'delete from usage_records', 'update usage_records set cost = 0', 'select lease_token from tasks', 'update tasks set lease_token = null', 'delete from tasks', `insert into task_state values ('x', '${bobId}', 'k', 'v')`]) {
       await expect(attempt(sql)).rejects.toThrow('permission denied');
     }
     // 没有指定用户时什么都看不到

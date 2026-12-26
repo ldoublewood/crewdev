@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { git, runCommand, submitTask, writeFile } from '../test/helpers.js';
 import { docker } from '../test-sandbox/providers.js';
-import { claim, startStack, USER_KEY, type Stack } from './worker-kit.js';
+import { claim, startStack, PLATFORM_KEY, type Stack } from './worker-kit.js';
 
 let stack: Stack;
 beforeAll(async () => {
@@ -23,7 +23,7 @@ it('从新建到完成：两次等待期间沙箱都已暂停，答复后接着�
   const { run, calls } = stack.worker({
     engineer: [
       runCommand(search),
-      writeFile('a.txt', `good\n泄露的 ${USER_KEY} 和 ghp_${'a'.repeat(36)}\n`),
+      writeFile('a.txt', `good\n泄露的 ${PLATFORM_KEY} 和 ghp_${'a'.repeat(36)}\n`),
       runCommand('cat a.txt'),
       runCommand('rm old.txt'),
       submitTask(),
@@ -64,7 +64,7 @@ it('从新建到完成：两次等待期间沙箱都已暂停，答复后接着�
   expect(found).toContain('PATH=');
   expect(found).not.toMatch(/x-access-token|ghs_|sk-user|DEEPSEEK|DATABASE/);
   // 数据库、磁盘和日志里：没有密钥明文，命令输出里的也已去除
-  const secrets = [USER_KEY, `ghp_${'a'.repeat(36)}`, ...stack.fake.issuedTokens()];
+  const secrets = [PLATFORM_KEY, `ghp_${'a'.repeat(36)}`, ...stack.fake.issuedTokens()];
   const tables = await stack.db.asSystem(query => query<{ t: string }>(`select format('%I.%I', schemaname, tablename) as t from pg_tables where schemaname in ('public', 'mastra')`));
   let dump = stack.logs.join('\n');
   for (const { t: table } of tables) dump += JSON.stringify(await stack.db.asSystem(query => query(`select x::text from ${table} x`)));
@@ -134,7 +134,7 @@ it('模型接口出错：停下来请用户处理，继续后完成', async () =
   const { run } = stack.worker({}, {
     resolveModel: () => role => new MastraLanguageModelV2Mock({
       doStream: async options => {
-        if (broken) throw Object.assign(new Error(`余额不足 ${USER_KEY}`), { statusCode: 402 });
+        if (broken) throw Object.assign(new Error(`余额不足 ${PLATFORM_KEY}`), { statusCode: 402 });
         return createDemoModel(role, 0).doStream(options);
       },
     }),
@@ -167,12 +167,11 @@ it('达到费用上限：暂停并说明已用多少，提高上限后继续', a
   expect(await t.get()).toMatchObject({ status: 'completed' });
 });
 
-it('密钥被删除后：停下来请用户重新填写，不会改用后台环境变量里的密钥', async () => {
-  vi.stubEnv('DEEPSEEK_API_KEY', 'sk-platform-key-0123456789abcdef');
+it('平台没有配置密钥：停下来说明，不会改用其他环境变量里的密钥', async () => {
+  vi.stubEnv('DEEPSEEK_API_KEY', 'sk-other-key-0123456789abcdef');
   const t = await stack.newTask();
-  await t.alice.delete('/api/model-keys/deepseek');
   const network = vi.spyOn(globalThis, 'fetch');
-  await stack.worker({}, { resolveModel: undefined }).run();
+  await stack.worker({}, { resolveModel: undefined, modelKeys: new Map() }).run();
   expect(await t.get()).toMatchObject({ status: 'waiting', prompts: [{ kind: 'retry' }] });
   expect(network.mock.calls.map(([url]) => String(url)).filter(url => url.includes('deepseek'))).toEqual([]);
   network.mockRestore();

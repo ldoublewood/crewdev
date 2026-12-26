@@ -14,6 +14,8 @@ interface LocalRepository {
   access: Record<string, 'admin' | 'write' | 'read' | 'none'>;
   /** 没有授权给 App。真实的 GitHub 仍会在用户的列表里返回它。 */
   notGranted?: boolean;
+  /** 用户安装 App 时选了“全部仓库”。 */
+  allGranted?: boolean;
 }
 
 /**
@@ -80,7 +82,7 @@ export async function startLocalGitHub(viewer = 'alice', publicBase?: string) {
     if (login) {
       const mine = repositories.filter(r => (r.access[login] ?? 'none') !== 'none');
       if (url.pathname === '/user') return reply(response, 200, { id: users[login], login });
-      if (url.pathname === '/user/installations') return reply(response, 200, { installations: [...new Set(mine.map(r => r.installation))].map(id => ({ id })) });
+      if (url.pathname === '/user/installations') return reply(response, 200, { installations: [...new Set(mine.map(r => r.installation))].map(id => ({ id, repository_selection: mine.some(r => r.installation === id && r.allGranted) ? 'all' : 'selected' })) });
       const list = url.pathname.match(/^\/user\/installations\/(\d+)\/repositories$/);
       const page = Number(url.searchParams.get('page')) - 1;
       const size = Number(url.searchParams.get('per_page'));

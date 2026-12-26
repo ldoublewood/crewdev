@@ -1,6 +1,7 @@
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { TaskStore } from '../engine/store/task-store.js';
+import type { EngineEvent } from '../engine/events.js';
 import type { Database, Query } from './database.js';
 
 /** 任务已经由其他工作进程接手，或者数据库长时间不可用。这时必须停下，不能再写任何东西。 */
@@ -109,6 +110,10 @@ export class PgTaskStore extends TaskStore {
     this.save(query =>
       query('insert into task_log (task_id, user_id, log, seq, value) values ($1, $2, $3, $4, $5) on conflict do nothing', [this.id, this.options.userId, log, seq, text]),
     );
+    const event = value as EngineEvent;
+    if (log !== 'events' || event.type !== 'usage') return;
+    // 和事件在同一个事务里记账，重试时不会重复计费。能用的模型都有价格，费用不会是未知的。
+    this.save(query => query('insert into usage_records (task_id, seq, user_id, model, cost) values ($1, $2, $3, $4, $5) on conflict do nothing', [this.id, seq, this.options.userId, event.model, event.cost ?? 0]));
   }
 
   protected readLog<T>(log: string): T[] {

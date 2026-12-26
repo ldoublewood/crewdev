@@ -4,7 +4,6 @@ import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
 import { git, runCommand, submitTask, writeFile, type Script } from '../test/helpers.js';
 import { dockerOptions } from '../test-sandbox/providers.js';
-import { masterKey } from './helpers.js';
 import { claim, startStack, type Stack } from './worker-kit.js';
 
 const root = join(import.meta.dirname, '..');
@@ -33,7 +32,7 @@ async function runUntilCommand(engineer: Script['engineer']) {
   await stack.worker().run();
   await t.answer({ action: 'approve' });
   output = '';
-  const options = { dist, databaseUrl: stack.databaseUrl, masterKey: masterKey.toString('base64'), github: stack.fake.options, dataDir: stack.dataDir, sandbox: dockerOptions, script: { engineer }, leaseMs: LEASE_MS };
+  const options = { dist, databaseUrl: stack.databaseUrl, github: stack.fake.options, dataDir: stack.dataDir, sandbox: dockerOptions, script: { engineer }, leaseMs: LEASE_MS };
   child = spawn(process.execPath, [join(import.meta.dirname, 'worker-process.mjs'), JSON.stringify(options)], { cwd: root, stdio: ['ignore', 'pipe', 'pipe'] });
   for (const stream of [child.stdout!, child.stderr!]) stream.on('data', chunk => (output += String(chunk)));
   await vi.waitFor(async () => expect((await t.events()).findLast(e => e.type === 'command_started')?.command, output).toBe('sleep 45'), { timeout: 40_000, interval: 100 });

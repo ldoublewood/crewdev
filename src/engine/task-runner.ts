@@ -48,6 +48,8 @@ export interface TaskRunnerOptions {
    * 这样等待期间可以暂停沙箱，工作进程也能去做别的任务。
    */
   waitInPlace: boolean;
+  /** 每次调用模型之前的额外检查，抛出可重试的错误会停下并保留进度。 */
+  beforeModelCall?: () => Promise<void>;
   onEvent: (event: EngineEvent) => void;
 }
 
@@ -101,6 +103,7 @@ export class TaskRunner {
       const crew = createCrewWorkflow({ store, config, workbench, signal: controller.signal, resolveModel: this.options.resolveModel, emit,
         workspaceId: () => this.options.backend.workspaceId(store),
         takeNotice: () => this.options.backend.takeNotice?.(store),
+        beforeModelCall: this.options.beforeModelCall,
         halt: error => {
           haltedBy = this.options.redact(error.detail);
           controller.abort();

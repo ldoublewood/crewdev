@@ -4,8 +4,9 @@ import { join } from 'node:path';
 import { chromium, type Browser, type Page } from 'playwright-core';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from 'vitest';
 import { createInvites } from '../src/server/invites.js';
+import { setQuota } from '../src/server/quota.js';
 import { git, goodRequirements, runCommand, submitTask, writeFile } from '../test/helpers.js';
-import { claim, startStack, USER_KEY, type Stack } from './worker-kit.js';
+import { claim, startStack, type Stack } from './worker-kit.js';
 
 const root = join(import.meta.dirname, '..');
 const webDir = join(root, 'out', `test-web-${process.pid}`);
@@ -46,12 +47,10 @@ afterEach(async () => {
 const shot = (name: string) => page.screenshot({ path: join(shots, `${name}.png`), fullPage: true });
 const click = (name: string) => page.getByRole('button', { name, exact: true }).click();
 
-it('完整流程：登录、填密钥、新建任务、确认、查看报告、推送；内容里的脚本不会执行', async () => {
+it('完整流程：登录、授权提醒、新建任务、确认、查看报告、推送；内容里的脚本不会执行', async () => {
   const t = await stack.newTask();
-  await stack.db.asSystem(async query => {
-    await query('delete from tasks');
-    await query('delete from model_keys');
-  });
+  await stack.db.asSystem(query => query('delete from tasks'));
+  stack.fake.repositories[0]!.allGranted = true;
   const { worker } = stack.worker({
     productManager: [
       { tool: 'ask_user', input: { questions: [`金额为负数时怎么显示？${EVIL}`] } },
@@ -66,15 +65,20 @@ it('完整流程：登录、填密钥、新建任务、确认、查看报告、�
     await shot('1-登录');
     problems = []; // 未登录时查询身份会返回 401，属于正常情况
     await click('用 GitHub 登录');
-    await page.getByText('填写一个模型厂商的 API 密钥').waitFor();
-    await page.getByRole('link', { name: '去设置' }).click();
-    await page.getByLabel('API 密钥').fill(USER_KEY);
-    await click('保存密钥');
-    await page.getByText('末尾 cdef').waitFor();
-    expect(await page.content()).not.toContain(USER_KEY);
+    await page.getByText('你把 alice 的全部仓库都授权给了我们').waitFor();
+    await page.getByRole('link', { name: '额度和仓库' }).first().click();
+    await page.getByText('/ $10.00').waitFor();
+    // 确认只授权测试仓库之后才能去 GitHub
+    expect(await page.getByRole('link', { name: '在 GitHub 上选择仓库' }).count()).toBe(0);
+    await page.getByLabel('我明白，只会授权测试用的仓库').check();
+    expect(await page.getByRole('link', { name: '在 GitHub 上选择仓库' }).getAttribute('href')).toContain('github.com/apps/');
     await shot('2-设置');
 
-    await page.getByRole('link', { name: '任务' }).click();
+    // 改成只选部分仓库并刷新后，不再提醒
+    stack.fake.repositories[0]!.allGranted = false;
+    await page.getByRole('link', { name: '刷新列表' }).click();
+    await page.getByLabel('要做什么？').waitFor();
+    expect(await page.getByText('全部仓库都授权').count()).toBe(0);
     await page.getByLabel('要做什么？').fill(`导出 CSV 时，金额列保留两位小数 ${EVIL}`);
     await shot('3-新任务');
     await click('开始任务');
@@ -113,6 +117,22 @@ it('完整流程：登录、填密钥、新建任务、确认、查看报告、�
     expect(problems.filter(text => !/ERR_(CONNECTION|EMPTY|INCOMPLETE|NETWORK)/.test(text))).toEqual([]);
   } finally {
     await worker.stop();
+  }
+});
+
+it('额度用完：不能新建任务，说明原因', async () => {
+  const t = await stack.newTask();
+  await stack.db.asSystem(query => setQuota(query, 'alice', 0));
+  try {
+    await page.goto(site.url);
+    await click('用 GitHub 登录');
+    await page.getByRole('heading', { name: '额度已用完' }).waitFor();
+    expect(await page.getByRole('button', { name: '开始任务' }).count()).toBe(0);
+    await page.getByRole('link', { name: '需求', exact: true }).waitFor();
+    await shot('12-额度用完');
+  } finally {
+    await t.cancel();
+    await stack.db.asSystem(query => setQuota(query, 'alice', null));
   }
 });
 
@@ -156,11 +176,11 @@ it('凭邀请码注册：没有或填错时说明原因，打开邀请链接后�
     await page.goto(`${invited.url}/?invite=${code}`);
     expect(await page.getByLabel(/邀请码/).inputValue()).toBe(code);
     await click('用 GitHub 登录');
-    await page.getByText('开始之前').waitFor();
+    await page.getByLabel('要做什么？').waitFor();
     // 之后登录不再需要邀请码
     await click('退出');
     await click('用 GitHub 登录');
-    await page.getByText('开始之前').waitFor();
+    await page.getByLabel('要做什么？').waitFor();
   } finally {
     await invited.close();
   }

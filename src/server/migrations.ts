@@ -193,4 +193,29 @@ export const MIGRATIONS: readonly string[] = [
   );
   alter table invites enable row level security;
   `,
+  `
+  -- 改为由平台提供模型密钥，不再保存用户的
+  drop table model_keys;
+
+  -- 授权了账号下的全部仓库，用来提醒用户缩小范围
+  alter table repositories add column all_granted boolean not null default false;
+
+  -- 单独设置的额度（美元），空表示使用默认值
+  alter table users add column quota numeric check (quota >= 0);
+
+  -- 每次模型调用的费用，只增不改。不引用 tasks：任务删除后，用掉的额度不能退回
+  create table usage_records (
+    task_id text not null,
+    seq int not null,
+    user_id uuid not null references users on delete cascade,
+    model text not null,
+    cost numeric not null,
+    at timestamptz not null default now(),
+    primary key (task_id, seq)
+  );
+  create index on usage_records (user_id);
+  alter table usage_records enable row level security;
+  create policy own on usage_records to crewdev_user using (user_id = current_user_id());
+  grant select on usage_records to crewdev_user;
+  `,
 ];

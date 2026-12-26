@@ -4,7 +4,7 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { git } from '../test/helpers.js';
-import { userModels } from '../src/server/models.js';
+import { platformModels } from '../src/server/models.js';
 import { startStack, type Stack } from '../test-server/worker-kit.js';
 
 const MODEL = 'deepseek/deepseek-v4-flash';
@@ -16,7 +16,7 @@ let stack: Stack;
 beforeAll(async () => {
   if (process.env['CREW_SPEND_MONEY'] !== '1') throw new Error('会产生费用，确认后请设置 CREW_SPEND_MONEY=1');
   if (!key) throw new Error('缺少 DEEPSEEK_API_KEY');
-  // 移走环境变量里的密钥，证明用的是用户在云端填写的那一个。
+  // 移走环境变量里的密钥，证明用的是平台配置的那一个。
   delete process.env['DEEPSEEK_API_KEY'];
   stack = await startStack();
 });
@@ -31,8 +31,7 @@ const request = '给 slugify 增加可选参数 maxLength：结果超过这个�
 
 async function start() {
   const t = await stack.newTask(files, { request, model: MODEL, budget: { maxCost: MAX_COST, maxTokens: 1_000_000 } });
-  await t.alice.put('/api/model-keys/deepseek', { key });
-  const worker = () => stack.worker({}, { resolveModel: userModels }).worker;
+  const worker = () => stack.worker({}, { resolveModel: platformModels, modelKeys: new Map([['deepseek', key!]]), secrets: [key!] }).worker;
   /** 替用户处理确认事项。预算用完时不提高，直接失败。 */
   const respond = async () => {
     const [prompt] = (await t.get()).prompts;

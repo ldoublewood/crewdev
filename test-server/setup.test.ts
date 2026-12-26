@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -88,7 +88,7 @@ function development(): Record<string, string | undefined> {
   return { ...e, DOCKER_HOST: e['SANDBOX_DOCKER_HOST'], DATABASE_URL: `postgres://crewdev:${e['DB_PASSWORD']}@db:5432/crewdev` };
 }
 /** 按注释里的建议值改成的生产配置。 */
-const production = { PUBLIC_URL: 'https://crew.example.com', DATABASE_URL: 'postgres://crewdev:abc@db/crewdev', MASTER_KEY: 'x', DOCKER_HOST: 'tcp://10.0.0.2:2376', SANDBOX_RUNTIME: 'runsc', SANDBOX_ALLOW_UNENFORCED_LIMITS: 'false' };
+const production = { PUBLIC_URL: 'https://crew.example.com', DATABASE_URL: 'postgres://crewdev:abc@db/crewdev', PLATFORM_DEEPSEEK_API_KEY: 'x', DOCKER_HOST: 'tcp://10.0.0.2:2376', SANDBOX_RUNTIME: 'runsc', SANDBOX_ALLOW_UNENFORCED_LIMITS: 'false' };
 
 it('开发配置只能给本机使用；对外提供服务时，每一项不安全的设置都会被指出', () => {
   expect(() => assertDeploymentIsSafe(development())).not.toThrow();
@@ -100,7 +100,7 @@ it('开发配置只能给本机使用；对外提供服务时，每一项不安�
   } catch (error) {
     message = (error as Error).message;
   }
-  for (const name of ['PUBLIC_URL', 'DB_PASSWORD', 'MASTER_KEY', 'SANDBOX_DOCKER_HOST', 'SANDBOX_RUNTIME', 'SANDBOX_ALLOW_UNENFORCED_LIMITS']) expect(message).toContain(`- ${name}`);
+  for (const name of ['PUBLIC_URL', 'DB_PASSWORD', 'PLATFORM_DEEPSEEK_API_KEY', 'SANDBOX_DOCKER_HOST', 'SANDBOX_RUNTIME', 'SANDBOX_ALLOW_UNENFORCED_LIMITS']) expect(message).toContain(`- ${name}`);
   // 从生产配置逐项改回开发配置，都要拒绝
   for (const name of Object.keys(production).filter(n => n !== 'PUBLIC_URL')) expect(() => assertDeploymentIsSafe({ ...development(), ...production, [name]: development()[name] || undefined }), name).toThrow();
   // 用 E2B 时不需要沙箱服务器
@@ -112,22 +112,19 @@ it('Docker 接口的位置不对时，启动就说明怎么改', () => {
   for (const env of [{ SANDBOX_PROVIDER: 'e2b', DOCKER_HOST: 'unix:///none' }, { SANDBOX_PROVIDER: 'docker', DOCKER_HOST: 'tcp://10.0.0.2:2376' }]) expect(() => assertDockerIsReachable(env)).not.toThrow();
 });
 
-it('没有填写的主密钥自动生成并保存，再次启动时不变；已保存的 App 直接使用', async () => {
+it('已保存的 App 直接使用；填写了的参数优先', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'crew-prepare-'));
   try {
     writeFileSync(join(dir, 'github-app.json'), JSON.stringify({ slug: 's', id: '7', clientId: 'c', clientSecret: 'secret', owner: 'alice' }));
     const env = () => ({ ...development(), DATA_DIR: dir });
     const first = await prepareEnvironment(env(), () => {});
     expect(first).toMatchObject({ GITHUB_APP_ID: '7', ALLOWED_LOGINS: 'alice', GITHUB_PRIVATE_KEY_FILE: join(dir, 'github-app.pem') });
-    expect(Buffer.from(first['MASTER_KEY']!, 'base64')).toHaveLength(32);
-    expect(statSync(join(dir, 'master.key')).mode & 0o777).toBe(0o600);
-    expect((await prepareEnvironment(env(), () => {}))['MASTER_KEY']).toBe(first['MASTER_KEY']);
     // 手工填写 App 时，私钥从参数里取出，不留在环境变量中
     const manual = await prepareEnvironment({ ...env(), GITHUB_APP_ID: '8', GITHUB_PRIVATE_KEY_BASE64: Buffer.from('PEM').toString('base64') }, () => {});
     expect(manual).not.toHaveProperty('GITHUB_PRIVATE_KEY_BASE64');
     expect(readFileSync(manual['GITHUB_PRIVATE_KEY_FILE']!, 'utf8')).toBe('PEM');
     // 填写了的参数优先
-    expect(await prepareEnvironment({ ...env(), ALLOWED_LOGINS: 'bob', MASTER_KEY: 'mine' }, () => {})).toMatchObject({ ALLOWED_LOGINS: 'bob', MASTER_KEY: 'mine' });
+    expect(await prepareEnvironment({ ...env(), ALLOWED_LOGINS: 'bob' }, () => {})).toMatchObject({ ALLOWED_LOGINS: 'bob' });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

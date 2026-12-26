@@ -52,7 +52,7 @@ cp -n .env.example .env; docker compose up -d --build && docker compose logs -f 
 1. **创建 GitHub App。**点“去 GitHub 创建”，再点 GitHub 页面上的 **Create GitHub App**。名称和权限都已填好，密钥由程序自动取回，不需要复制。
 2. **选择仓库。**点“去选择仓库”，选 **Only select repositories**，勾选要用的仓库，点 **Install**。仓库里至少要有一个提交。
 3. **登录。**安装后会自动回来登录。
-4. **填写模型密钥。**在“密钥和仓库”页面选择厂商，粘贴密钥。
+4. **填写模型密钥。**在 `.env` 里填写 `PLATFORM_DEEPSEEK_API_KEY`，运行 `docker compose up -d`。所有用户的模型费用都由它支付，见[额度](#额度)。
 
 看日志时按 `Ctrl+C` 只是退出查看，后台会继续运行。
 
@@ -74,7 +74,7 @@ GitHub App 是 GitHub 给第三方程序授权的方式。这个 App 只属于�
 
 ### 增加或更换仓库
 
-在“密钥和仓库”页面点“在 GitHub 上选择仓库”，保存后回来点“刷新列表”。
+在“额度和仓库”页面勾选确认，点“在 GitHub 上选择仓库”，保存后回来点“刷新列表”。
 
 ### 使用命令行操作网页版
 
@@ -82,7 +82,7 @@ GitHub App 是 GitHub 给第三方程序授权的方式。这个 App 只属于�
 
 ## 生产环境
 
-**还没有在真实服务器上部署过。**下面的步骤已经准备好，但其中的 gVisor 和沙箱服务器连接没有条件测试。正式给别人使用之前，还缺少用量限制和监控，也需要请专业人员做一次独立的安全检查。
+**还没有在真实服务器上部署过。**下面的步骤已经准备好，但其中的 gVisor 和沙箱服务器连接没有条件测试。正式给别人使用之前，还缺少监控、访问频率限制和删除账号的功能，也需要请专业人员做一次独立的安全检查。
 
 ### 服务器
 
@@ -106,7 +106,8 @@ GitHub App 是 GitHub 给第三方程序授权的方式。这个 App 只属于�
    | `APP_USER` | `1000:1000` |
    | `PUBLIC_URL`、`DOMAIN` | `https://你的域名`、`你的域名` |
    | `DB_PASSWORD` | `openssl rand -hex 24` 的结果 |
-   | `MASTER_KEY` | `openssl rand -base64 32` 的结果 |
+   | `PLATFORM_DEEPSEEK_API_KEY` | 试用专用账号的密钥，只充值少量余额 |
+   | `USER_QUOTA_USD` | 每个用户的总额度，默认 `10` |
    | `SANDBOX_NAMESPACE` | `crewdev-prod` |
    | `SANDBOX_DOCKER_SOCKET` | `/dev/null` |
    | `SANDBOX_DOCKER_HOST` | `tcp://沙箱服务器内网地址:2376` |
@@ -129,7 +130,7 @@ GitHub App 是 GitHub 给第三方程序授权的方式。这个 App 只属于�
 |---|---|---|
 | 创建 GitHub App | 部署网站的人 | 每套部署一次 |
 | 登录并选择授权哪些仓库 | 每个用户 | 第一次使用时，之后可以随时更改 |
-| 填写模型密钥 | 每个用户 | 一次，模型费用由用户自己付 |
+| 填写模型密钥 | 部署网站的人 | 一次，模型费用由你支付，每个用户有额度 |
 
 用户之间互相隔离，每个人只能使用自己授权的仓库。别人下载代码自己部署一套时，才需要创建他们自己的 App。
 
@@ -138,6 +139,21 @@ GitHub App 是 GitHub 给第三方程序授权的方式。这个 App 只属于�
 1. **正式环境单独创建一个 App。**App 里记录了网站地址，开发环境的那个指向 `127.0.0.1`，不能共用。先把 `PUBLIC_URL` 改成正式地址再启动，就会引导你新建。
 2. **把 App 改成公开。**新建的 App 默认只有创建者能安装。在 GitHub 的 App 设置里点 Advanced → Make public，其他人才能安装到自己的仓库。公开只表示别人可以安装，能不能注册仍由下面的设置决定。
 3. **保管好 App 的私钥。**拿到它的人，可以读写所有用户授权给这个 App 的仓库。它保存在数据卷和备份里，这也是沙箱必须放在另一台服务器上的原因之一。
+
+### 额度
+
+用户不需要提供自己的模型密钥，费用由你的 `PLATFORM_DEEPSEEK_API_KEY` 支付。每个用户的总额度由 `USER_QUOTA_USD` 决定，默认 10 美元，用完为止，不会每月恢复。
+
+| 要做什么 | 命令 |
+|---|---|
+| 查看每个用户的用量 | `docker compose exec app crewdev-admin user list` |
+| 给某个用户改成 20 美元 | `docker compose exec app crewdev-admin user quota 用户名 20` |
+| 停用某个用户 | `docker compose exec app crewdev-admin user quota 用户名 0` |
+| 恢复默认额度 | `docker compose exec app crewdev-admin user quota 用户名 default` |
+
+修改立即生效。额度用完时，进行中的任务保存进度后停下，增加额度后用户点“继续任务”接着做。停用只是不能再使用模型，用户仍然可以登录、查看和推送已完成的任务。
+
+金额是按官网价格估算的，不是账单。实际花费可能略微超过额度，原因见[设计说明](cloud-decisions.md#14-平台提供模型密钥和用户额度2026-12-26)。所以**请单独开一个模型账号，只充值能承受的金额**，这是最后一道保险。
 
 ### 谁可以注册
 
@@ -196,7 +212,7 @@ sudo apt install bubblewrap
 |---|---|
 | 网页版的参数和密钥 | `.env`（已被 Git 忽略） |
 | 网页版的数据库 | Docker 卷 `crewdev_db` |
-| 任务的代码、GitHub App 的私钥、自动生成的主密钥 | Docker 卷 `crewdev_data` |
+| 任务的代码、GitHub App 的私钥 | Docker 卷 `crewdev_data` |
 | HTTPS 证书 | Docker 卷 `crewdev_certificates` |
 | 本机命令行的任务 | `~/.crewdev/` |
 
@@ -253,7 +269,9 @@ docker compose down -v --rmi local; docker ps -aq --filter label=crew.namespace=
 | 登录时提示已过期 | 浏览器地址要和 `PUBLIC_URL` 完全一致，默认是 `127.0.0.1`，不要用 `localhost` |
 | 看不到仓库 | 见上面的“增加或更换仓库” |
 | 任务提示仓库“还没有任何提交” | 先在 GitHub 上给仓库添加一个文件，例如 README |
-| 任务停下来，提示模型接口出错 | 检查密钥和余额，处理好后点“继续任务” |
+| 任务停下来，提示模型接口出错 | 由管理员检查平台密钥和余额（`docker compose logs app` 里有原因），处理好后用户点“继续任务” |
+| 提示“额度已用完” | 管理员用[下面的命令](#额度)增加，然后用户点“继续任务” |
+| 提示“管理员还没有配置模型” | `.env` 里没有填写 `PLATFORM_DEEPSEEK_API_KEY` |
 | 改了 `DB_PASSWORD` 后连不上数据库 | 密码只在第一次启动时生效。改回原来的，或在数据库里同时修改 |
 
 ## 手工创建 GitHub App

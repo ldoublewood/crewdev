@@ -4,13 +4,16 @@ import { DockerProvider } from '../sandbox/docker.js';
 import { E2BProvider } from '../sandbox/e2b.js';
 import type { SandboxProvider } from '../sandbox/types.js';
 import { assertRegistrationIsSafe, type Registration } from './accounts.js';
+import type { ModelKeys } from './models.js';
+import { defaultQuotaSchema } from './quota.js';
 
 const flag = z.enum(['true', 'false']).default('false').transform(v => v === 'true');
 
 const schema = z.object({
   DATABASE_URL: z.string().min(1),
-  /** 32 字节随机数的 base64，可以用 openssl rand -base64 32 生成。 */
-  MASTER_KEY: z.base64().transform(v => Buffer.from(v, 'base64')).refine(v => v.length === 32, '必须是 32 字节的 base64'),
+  /** 平台支付模型费用的密钥。没有时可以启动，但不能新建任务。 */
+  PLATFORM_DEEPSEEK_API_KEY: z.string().trim().regex(/^[\w.:=+/-]{20,500}$/, '格式不正确').optional(),
+  USER_QUOTA_USD: defaultQuotaSchema,
   PUBLIC_URL: z.url(),
   PORT: z.coerce.number().int().default(8787),
   /** 监听地址。对外提供服务时应该放在反向代理后面。 */
@@ -42,11 +45,13 @@ const schema = z.object({
   E2B_TEMPLATE: z.string().default('crewdev-sandbox-dev'),
 });
 
-const SECRET_NAMES = ['DATABASE_URL', 'MASTER_KEY', 'GITHUB_CLIENT_SECRET', 'E2B_API_KEY'] as const;
+const SECRET_NAMES = ['DATABASE_URL', 'PLATFORM_DEEPSEEK_API_KEY', 'GITHUB_CLIENT_SECRET', 'E2B_API_KEY'] as const;
 
 export interface ServerConfig {
   databaseUrl: string;
-  masterKey: Buffer;
+  modelKeys: ModelKeys;
+  /** 每个用户默认的额度（美元）。 */
+  defaultQuota: number;
   publicUrl: string;
   port: number;
   host: string;
@@ -74,7 +79,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   assertRegistrationIsSafe(registration, provider);
   return {
     databaseUrl: c.DATABASE_URL,
-    masterKey: c.MASTER_KEY,
+    modelKeys: new Map(c.PLATFORM_DEEPSEEK_API_KEY ? [['deepseek', c.PLATFORM_DEEPSEEK_API_KEY]] : []),
+    defaultQuota: c.USER_QUOTA_USD,
     publicUrl: c.PUBLIC_URL,
     port: c.PORT,
     host: c.HOST,

@@ -46,6 +46,8 @@ export interface WorkflowContext {
   signal: AbortSignal;
   /** 遇到可以稍后重试的错误时调用：停下来并保留进度。 */
   halt: (error: CrewError) => void;
+  /** 每次调用模型之前、之前的用量已经保存之后执行，抛错则停下。 */
+  beforeModelCall?: () => Promise<void>;
   /** 建立预算检查，参数返回当前累计用量。 */
   createBudgetGuard: (spent: () => { tokens: number; cost: number | undefined }) => BudgetGuard;
   resolveModel: (role: Role, model: string) => MastraModelConfig;
@@ -78,7 +80,7 @@ const MANY_NEW_FILES = 100;
 const MAX_REWORK = 3;
 
 /** 不是任务本身的问题，处理好之后可以从原处继续。 */
-const RETRYABLE: readonly string[] = ['MODEL_ERROR', 'API_KEY_MISSING', 'ENVIRONMENT_ERROR'] satisfies CrewErrorCode[];
+const RETRYABLE: readonly string[] = ['MODEL_ERROR', 'API_KEY_MISSING', 'ENVIRONMENT_ERROR', 'QUOTA_EXHAUSTED'] satisfies CrewErrorCode[];
 
 /** 步骤之间不传内容，交接文档一律从任务目录读取。 */
 const nothing = z.object({});
@@ -133,6 +135,7 @@ export function createCrewWorkflow(ctx: WorkflowContext) {
       saveProgress: progress => store.writeCheckpoint({ key: `${role}:${work}`, workspace: ctx.workspaceId(), ...progress }),
       beforeModelCall: async () => {
         await store.flush();
+        await ctx.beforeModelCall?.();
         await budget.check();
       },
       ...access,

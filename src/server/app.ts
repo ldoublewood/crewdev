@@ -6,21 +6,24 @@ import { serveStatic } from '@hono/node-server/serve-static';
 import { streamSSE } from 'hono/streaming';
 import { secureHeaders } from 'hono/secure-headers';
 import { z } from 'zod';
-import { configSchema, DEMO_MODEL, ROLES, TASK_MODES } from '../engine/config/config.js';
+import { configSchema, ROLES, TASK_MODES } from '../engine/config/config.js';
 import { checkResponse, userResponseSchema, type UserPrompt } from '../engine/prompts.js';
 import type { Report } from '../engine/report/build-report.js';
 import { newTaskId } from '../engine/store/file-task-store.js';
 import { LoginRefused, SESSION_DAYS, type Accounts } from './accounts.js';
 import type { Database, Query } from './database.js';
 import { GitHubError, type GitHub } from './github.js';
-import type { KeyVault } from './key-vault.js';
-import { MODEL_PRICES, MODEL_PROVIDERS, providerOf } from './models.js';
+import { MODEL_PRICES } from './models.js';
+import { isExhausted, QUOTA_EXHAUSTED, readQuota } from './quota.js';
 
 export interface AppOptions {
   db: Database;
   accounts: Accounts;
   github: Pick<GitHub, 'authorizeUrl' | 'exchangeCode' | 'user' | 'repositories'>;
-  vault: KeyVault;
+  /** 用户可以选用的模型。 */
+  models: readonly string[];
+  /** 没有单独设置的用户的额度（美元）。 */
+  defaultQuota: number;
   /** 用户访问的网址，例如 https://example.com。 */
   publicUrl: string;
   /** 在 GitHub 上选择授权哪些仓库的页面。 */
@@ -61,8 +64,6 @@ const newTask = z.strictObject({
   budget: limits.optional(),
   language: z.enum(['zh', 'en']).default('zh'),
 });
-/** 只接受可见字符。引号和反斜杠在 JSON 里会变形，导致无法从日志中去除。 */
-const newKey = z.strictObject({ key: z.string().trim().min(20).max(500).regex(/^[A-Za-z0-9_.:=+/-]+$/, '密钥含有不支持的字符') });
 
 const answerSchemas = {
   gate: userResponseSchema,
@@ -78,7 +79,7 @@ const answerSchemas = {
 const notFound = () => new ApiError(404, 'NOT_FOUND', '没有找到');
 
 /** 网页、命令行和以后的手机端共用的接口。 */
-export function createApp({ db, accounts, github, vault, publicUrl, installUrl, webDir, demo = false, log }: AppOptions): Hono<Env> {
+export function createApp({ db, accounts, github, models, defaultQuota, publicUrl, installUrl, webDir, demo = false, log }: AppOptions): Hono<Env> {
   const origin = new URL(publicUrl).origin;
   const secure = origin.startsWith('https:');
   // __Host- 前缀让浏览器保证 cookie 只来自本站的加密连接。
@@ -171,7 +172,7 @@ export function createApp({ db, accounts, github, vault, publicUrl, installUrl, 
 
   app.get('/api/me', async c => {
     const [me] = await asUser(c, (query, userId) => query('select id, login from users where id = $1', [userId]));
-    return c.json({ ...me, providers: MODEL_PROVIDERS, pricedModels: [...Object.keys(MODEL_PRICES), ...(demo ? [DEMO_MODEL] : [])], installUrl, demo });
+    return c.json({ ...me, models, installUrl, demo });
   });
 
   app.post('/api/device/approve', async c => {
@@ -183,46 +184,17 @@ export function createApp({ db, accounts, github, vault, publicUrl, installUrl, 
   });
 
   app.get('/api/repositories', async c =>
-    c.json(await asUser(c, (query, userId) => query(`select id, full_name as "fullName", private from repositories where user_id = $1 and authorized order by full_name`, [userId]))),
+    c.json(await asUser(c, (query, userId) => query(`select id, full_name as "fullName", private, all_granted as "allGranted" from repositories where user_id = $1 and authorized order by full_name`, [userId]))),
   );
 
-  app.get('/api/model-keys', async c =>
-    c.json(await asUser(c, (query, userId) => query(`select provider, hint, updated_at as "updatedAt" from model_keys where user_id = $1 order by provider`, [userId]))),
-  );
-
-  app.put('/api/model-keys/:provider', async c => {
-    const provider = z.enum(MODEL_PROVIDERS).parse(c.req.param('provider'));
-    const { key } = newKey.parse(await json(c));
-    const hint = key.slice(-4);
-    await asUser(c, async (query, userId) => {
-      const { wrappedKey, ciphertext } = vault.seal(userId, provider, key);
-      await query(
-        `insert into model_keys (user_id, provider, hint, wrapped_key, ciphertext) values ($1, $2, $3, $4, $5)
-         on conflict (user_id, provider) do update set hint = $3, wrapped_key = $4, ciphertext = $5, updated_at = now()`,
-        [userId, provider, hint, wrappedKey, ciphertext],
-      );
-      await query(`insert into audit_log (user_id, action, detail) values ($1, 'model-key.save', $2)`, [userId, provider]);
-    });
-    return c.json({ provider, hint });
-  });
-
-  app.delete('/api/model-keys/:provider', async c => {
-    const provider = z.enum(MODEL_PROVIDERS).parse(c.req.param('provider'));
-    await asUser(c, async (query, userId) => {
-      const removed = await query('delete from model_keys where user_id = $1 and provider = $2 returning provider', [userId, provider]);
-      if (removed.length === 0) throw notFound();
-      await query(`insert into audit_log (user_id, action, detail) values ($1, 'model-key.delete', $2)`, [userId, provider]);
-    });
-    return c.json({ ok: true });
-  });
+  /** 已用金额和额度。用户只能查看，修改要由管理员在后台进行。 */
+  app.get('/api/quota', async c => c.json(await asUser(c, (query, userId) => readQuota(query, userId, defaultQuota))));
 
   // —— 任务 ——
 
   app.post('/api/tasks', async c => {
     const input = newTask.parse(await json(c));
-    const provider = providerOf(input.model);
-    const scripted = demo && input.model === DEMO_MODEL;
-    if (input.budget?.maxCost && !scripted && !(input.model in MODEL_PRICES)) throw new ApiError(400, 'NO_PRICE', `不知道 ${input.model} 的价格，无法限制费用。请不要设置费用上限，token 上限仍然有效`);
+    if (!models.includes(input.model)) throw new ApiError(400, 'MODEL_UNAVAILABLE', models.length > 0 ? `不能使用 ${input.model}，目前可以选用：${models.join('、')}` : '管理员还没有配置模型，暂时不能新建任务');
     const config = configSchema.parse({
       pricing: { models: MODEL_PRICES },
       language: input.language,
@@ -233,8 +205,7 @@ export function createApp({ db, accounts, github, vault, publicUrl, installUrl, 
     await asUser(c, async (query, userId) => {
       const repository = await query('select 1 from repositories where user_id = $1 and id = $2 and authorized', [userId, input.repositoryId]);
       if (repository.length === 0) throw new ApiError(404, 'REPOSITORY_NOT_FOUND', '没有找到这个仓库，或者还没有授权');
-      const key = await query('select provider from model_keys where user_id = $1 and provider = $2', [userId, provider]);
-      if (key.length === 0 && !scripted) throw new ApiError(400, 'MODEL_KEY_MISSING', `请先填写 ${provider} 的密钥`);
+      if (isExhausted(await readQuota(query, userId, defaultQuota))) throw new ApiError(403, 'QUOTA_EXHAUSTED', QUOTA_EXHAUSTED);
       await query('insert into tasks (id, user_id, repository_id, request, mode, config) values ($1, $2, $3, $4, $5, $6)', [id, userId, input.repositoryId, input.request, input.mode, JSON.stringify(config)]);
     });
     return c.json({ id }, 201);
@@ -321,7 +292,7 @@ export function createApp({ db, accounts, github, vault, publicUrl, installUrl, 
 
   app.post('/api/tasks/:id/prompts/:promptId/answer', async c => {
     const body = await json(c);
-    await forTask(c, async (query, taskId) => {
+    await forTask(c, async (query, taskId, userId) => {
       const promptId = c.req.param('promptId');
       const [prompt] = await query<{ kind: keyof typeof answerSchemas; payload: string }>('select kind, payload from prompts where task_id = $1 and id = $2', [taskId, promptId]);
       if (!prompt) throw notFound();
@@ -330,6 +301,8 @@ export function createApp({ db, accounts, github, vault, publicUrl, installUrl, 
         const problem = checkResponse(JSON.parse(prompt.payload) as UserPrompt, userResponseSchema.parse(answer));
         if (problem) throw new ApiError(400, 'INVALID', problem);
       }
+      // 额度还没有增加时继续也只会马上再停下，直接说明原因。
+      if (prompt.kind === 'retry' && isExhausted(await readQuota(query, userId, defaultQuota))) throw new ApiError(403, 'QUOTA_EXHAUSTED', QUOTA_EXHAUSTED);
       // 两处同时答复时，数据库保证只有一个能把状态从“待处理”改掉。
       const answered = await query(`update prompts set status = 'answered', answer = $3, answered_at = now() where task_id = $1 and id = $2 and status = 'pending' returning id`, [taskId, promptId, JSON.stringify(answer)]);
       const resumed = answered.length > 0 && (await query(`update tasks set status = 'queued', queued_at = now(), updated_at = now() where id = $1 and status = 'waiting' and not cancel_requested returning id`, [taskId]));

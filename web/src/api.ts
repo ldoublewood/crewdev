@@ -5,22 +5,23 @@ export type { Report } from '../../src/engine/report/build-report.js';
 
 export interface Me {
   login: string;
-  providers: string[];
-  /** 知道价格、因此可以限制费用的模型。 */
-  pricedModels: string[];
+  /** 可以选用的模型。为空表示管理员还没有配置。 */
+  models: string[];
   installUrl: string;
-  /** 演示模式：用模拟的 GitHub，可以不填密钥。 */
+  /** 演示模式：用模拟的 GitHub，可以使用模拟模型。 */
   demo: boolean;
 }
 export interface Repository {
   id: string;
   fullName: string;
   private: boolean;
+  /** 授权了账号下的全部仓库，而不是只选了几个。 */
+  allGranted: boolean;
 }
-export interface ModelKey {
-  provider: string;
-  hint: string;
-  updatedAt: string;
+/** 单位是美元。 */
+export interface Quota {
+  limit: number;
+  used: number;
 }
 export type TaskStatus = 'queued' | 'preparing' | 'running' | 'waiting' | 'completed' | 'failed' | 'cancelled';
 export interface TaskSummary {

@@ -40,7 +40,7 @@ export function LoginPage() {
         )}
         <button type="submit" className="primary">用 GitHub 登录</button>
       </form>
-      <p className="hint">{options?.needsInvite && '已经注册过的，直接登录即可。'}模型费用由你自己的 API 密钥支付。</p>
+      <p className="hint">{options?.needsInvite && '已经注册过的，直接登录即可。'}模型费用由我们承担，每人有固定的额度，不需要提供你自己的 API 密钥。</p>
     </main>
   );
 }

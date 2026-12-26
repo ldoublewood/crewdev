@@ -2,9 +2,22 @@
 
 用一句话写下需求，由产品经理、架构师、工程师、测试员四个 AI 角色接力完成，最后交给你一个 Git 分支和一份**有证据的验收报告**。
 
-![验收报告](docs/images/report.png)
-
 AI 写代码很快，难的是判断“这次能不能合并”。crewdev 的重点就在这里：报告里的“通过”不是模型说的，而是程序在最终代码上把测试命令**亲自重跑一遍**得出的。
+
+## 真实案例：一句话做出 2048
+
+需求只有一句话：
+
+> 实现一个2048前端的小游戏，并自动记录用户的分数在后端。所有用户的分数排行榜在页面展示。
+
+![生成的 2048 游戏](docs/images/case-2048-game.png)
+
+- 从只有说明文档的仓库开始，交付了前端、后端、排行榜和 68 个自动测试，全部通过。
+- 6 条验收标准都由程序重跑测试确认。
+- **测试员还发现了一个需求里没提到的错误**：网络慢时马上开新游戏，新一局的分数会丢失。程序复现后退回工程师修好。
+- 模型费用约 0.32 美元。AI 工作约 20 分钟，另有约 29 分钟在等人确认。
+
+[案例详情](docs/cases/2048.md)　[生成的代码](https://github.com/ldoublewood/crewdev-demo)　[合并请求](https://github.com/ldoublewood/crewdev-demo/pull/2)
 
 ## 三种用法
 
@@ -26,6 +39,8 @@ git clone https://github.com/ldoublewood/crewdev.git && cd crewdev && node scrip
 
 打开终端里显示的网址，点“用 GitHub 登录”，再点“开始任务”。你会看到测试员发现工程师留下的错误，退回返工，程序复核通过，最后创建合并请求。
 
+![演示的验收报告](docs/images/report.png)
+
 演示里的 GitHub 是本机模拟的，模型的回答是预先写好的；沙箱、测试、提交和程序复核都是真实执行的。讲解方法见[演示指南](docs/demo.md)。
 
 ## 文档
@@ -36,6 +51,7 @@ git clone https://github.com/ldoublewood/crewdev.git && cd crewdev && node scrip
 | [功能介绍](docs/features.md) | 四个角色怎么配合，报告怎么得出结论，有哪些安全保护 |
 | [安装部署](docs/install.md) | 安装、备份、升级、卸载、常见问题 |
 | [使用说明](docs/usage.md) | 网页、命令行和全部配置 |
+| [案例：2048](docs/cases/2048.md) | 一个真实任务的完整过程、结果和不足 |
 | [演示指南](docs/demo.md) | 给别人演示的几种方法和讲解顺序 |
 | [开发说明](docs/development.md) | 代码结构、测试、技术决策 |
 
@@ -43,4 +59,4 @@ git clone https://github.com/ldoublewood/crewdev.git && cd crewdev && node scrip
 
 - 早期版本，在小任务上验证过。5 个小任务的[对比评测](docs/evaluation.md)中，默认模式 15 次全部正确，平均每个任务约 0.02 美元；但只看正确率，单个 AI 同样全对，而且费用只有约三分之一。crewdev 多花的钱换来的是独立验证和报告。
 - 网页版目前**只能在自己的电脑上给自己用**，还没有部署成多人使用的服务。
-- 大仓库和大型需求的效果还没有系统验证过。
+- 从零做一个小应用成功过一次（上面的 2048）。大仓库和大型需求的效果还没有系统验证过。

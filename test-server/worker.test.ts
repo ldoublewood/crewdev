@@ -53,6 +53,10 @@ it('从新建到完成：两次等待期间沙箱都已暂停，答复后接着�
   expect(events.map(e => e.seq)).toEqual(events.map((_, i) => i + 1));
   expect(events.at(-1)).toMatchObject({ type: 'task_finished', status: 'completed' });
   expect(await t.text('report')).toContain('建议合并');
+  // 工程师中途等过用户，耗时从第一次开始算，不会因为恢复而清零
+  const { usage } = (await t.alice.get(`/api/tasks/${t.id}/report.json`)).body;
+  const at = (type: string) => Date.parse(events.find(e => e.type === type && e.role === 'engineer').at);
+  expect(usage.roles.find((r: any) => r.role === 'engineer').seconds).toBeCloseTo((at('role_finished') - at('role_started')) / 1000);
   expect(await t.text('patch')).toMatch(/deleted file[\s\S]*old\.txt/);
 
   // 沙箱里：环境变量、进程和文件中都没有密钥

@@ -182,7 +182,8 @@ function collectUsage(store: TaskStore, config: CrewConfig, reworks: number): Re
         usage.cost = usage.cost === null || event.cost === undefined ? null : usage.cost + event.cost;
         if (!usage.models.includes(event.model)) usage.models.push(event.model);
       } else if (event.type === 'role_started' && event.role === role) {
-        started = Date.parse(event.at);
+        // 等待用户后恢复时会再次出现，仍算同一次工作。
+        started ??= Date.parse(event.at);
       } else if (event.type === 'role_finished' && event.role === role && started !== undefined) {
         usage.seconds += (Date.parse(event.at) - started) / 1000;
         started = undefined;

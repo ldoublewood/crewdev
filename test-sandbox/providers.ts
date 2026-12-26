@@ -6,7 +6,8 @@ import { SandboxGoneError, type SandboxProvider } from '../src/sandbox/types.js'
 const namespace = `crewdev-test-${process.pid}`;
 
 /** 本机的 Docker 没有 cgroup，资源限制不生效，只能用于开发。 */
-export const docker = new DockerProvider({ image: 'crewdev-sandbox:dev', namespace, memoryMb: 1024, cpus: 1, pids: 256, allowUnenforcedLimits: true });
+export const dockerOptions = { image: 'crewdev-sandbox:dev', namespace, memoryMb: 1024, cpus: 1, pids: 256, allowUnenforcedLimits: true };
+export const docker = new DockerProvider(dockerOptions);
 
 const apiKey = process.env['E2B_API_KEY'];
 

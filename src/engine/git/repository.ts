@@ -11,10 +11,10 @@ const MAX_LISTED_FILES = 200;
  * 程序自己执行的 git 都经过这里。关闭钩子和签名：钩子脚本可能就在任务目录里，
  * 被 agent 改过之后会以用户的权限在隔离之外运行；签名则可能弹出密码框卡住流程。
  */
-export async function git(cwd: string, args: string[], env: NodeJS.ProcessEnv = {}): Promise<string> {
+export async function git(cwd: string, args: string[], env: NodeJS.ProcessEnv = {}, timeoutMs = 0): Promise<string> {
   const safe = ['-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgSign=false', '-c', 'core.fsmonitor=false', '-c', 'core.quotePath=false'];
   try {
-    const { stdout } = await run('git', [...safe, ...args], { cwd, env: { ...process.env, ...env }, maxBuffer: 64 * 1024 * 1024 });
+    const { stdout } = await run('git', [...safe, ...args], { cwd, env: { ...process.env, ...env }, maxBuffer: 64 * 1024 * 1024, timeout: timeoutMs });
     return stdout;
   } catch (error) {
     const { stderr, message } = error as { stderr?: string; message: string };

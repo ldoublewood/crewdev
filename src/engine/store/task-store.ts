@@ -264,6 +264,11 @@ export abstract class TaskStore {
     return this.read('report.md') as string | undefined;
   }
 
+  /** 任务的全部代码改动。云端用它展示结果，本机直接看分支。 */
+  writePatch(patch: string): void {
+    this.write('patch', patch);
+  }
+
   readCheckpoint(): RoleCheckpoint | undefined {
     return this.read('checkpoint') as RoleCheckpoint | undefined;
   }

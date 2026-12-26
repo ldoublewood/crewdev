@@ -2,7 +2,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileS
 import { join } from 'node:path';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import type { Report } from '../src/engine/report/build-report.js';
-import { SandboxBackend } from '../src/sandbox/sandbox-backend.js';
+import { localSource, SandboxBackend } from '../src/sandbox/sandbox-backend.js';
 import { git, goodRequirements, makeRepo, openEngine, promptOf, runCommand, runToEnd, submitTask, writeFile, type Script } from '../test/helpers.js';
 import { destroyAll, docker, providersUnderTest } from './providers.js';
 
@@ -22,7 +22,7 @@ describe.each(providersUnderTest())('引擎在云端沙箱里完成任务：%s',
     prepare(at.repo);
     git(at.repo, 'add', '-A', '-f');
     git(at.repo, 'commit', '-qm', 'files', '--allow-empty');
-    const backend = () => new SandboxBackend({ provider, source: at.repo });
+    const backend = () => new SandboxBackend({ provider, source: localSource(at.repo) });
     const opened = await openEngine(at, { productManager: requirements, ...script }, backend());
     opened.engine.init();
     opened.engine.subscribe(e => e.type === 'task_created' && started.push(e.taskId));

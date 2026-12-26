@@ -180,7 +180,7 @@ export function createCrewWorkflow(ctx: WorkflowContext) {
       const result = await work();
       if (!ctx.signal.aborted) return result;
     } catch (error) {
-      if (error instanceof CrewError && error.code === 'MODEL_ERROR' && !ctx.signal.aborted) ctx.halt(error);
+      if (error instanceof CrewError && (error.code === 'MODEL_ERROR' || error.code === 'API_KEY_MISSING') && !ctx.signal.aborted) ctx.halt(error);
       if (!ctx.signal.aborted) throw error;
     }
     return new Promise<R>(() => {});

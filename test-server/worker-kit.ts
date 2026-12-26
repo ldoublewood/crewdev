@@ -1,0 +1,97 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { MastraLanguageModelV2Mock } from '@mastra/core/test-utils/llm-mock';
+import { PostgresStore } from '@mastra/pg';
+import type { Role } from '../src/engine/config/config.js';
+import { createDemoModel, toolCallStream } from '../src/engine/models/demo-model.js';
+import { Worker, type WorkerOptions } from '../src/server/worker.js';
+import { git, goodRequirements, makeRepo, type Script } from '../test/helpers.js';
+import { destroyAll, docker } from '../test-sandbox/providers.js';
+import { startFakeGitHub } from './fake-github.js';
+import { createDatabase, createServer, vault } from './helpers.js';
+
+export const USER_KEY = 'sk-user-secret-0123456789abcdef';
+export const requirements = [{ tool: 'submit_requirements', input: goodRequirements }];
+export const claim = (status: string, evidence: string[] = []) => ({ tool: 'submit_verification', input: { results: [{ criterionId: 'AC-1', status, evidence, notes: '' }] } });
+
+/** 一整套后台：数据库、模拟的 GitHub、接口、真实的 Docker 沙箱，和一个已登录并填好密钥的用户。 */
+export async function startStack() {
+  const [database, fake] = await Promise.all([createDatabase(), startFakeGitHub()]);
+  const { db } = database;
+  const dataDir = mkdtempSync(join(tmpdir(), 'crew-server-'));
+  const progress = new PostgresStore({ id: 'test', pool: db.pool, schemaName: 'mastra' });
+  await progress.init();
+  const server = createServer(db, fake);
+  const logs: string[] = [];
+
+  return {
+    ...server,
+    db,
+    databaseUrl: database.url,
+    fake,
+    dataDir,
+    logs,
+    /** 新建一个仓库和一个任务，返回操作它的方法。 */
+    async newTask(files: (repo: string) => void = () => {}, body: object = {}) {
+      const { repo } = makeRepo();
+      files(repo);
+      git(repo, 'add', '-A');
+      git(repo, 'commit', '-qm', 'files', '--allow-empty');
+      fake.repositories.splice(0, Infinity, { id: 1, installation: 11, fullName: 'alice/app', path: repo, access: { alice: 'admin' } });
+      const alice = await server.logIn('alice');
+      await alice.put('/api/model-keys/deepseek', { key: USER_KEY });
+      const [repository] = (await alice.get('/api/repositories')).body;
+      const { id } = (await alice.post('/api/tasks', { repositoryId: repository.id, request: '需求', model: 'deepseek/deepseek-v4-flash', ...body })).body;
+      const base = `/api/tasks/${id}`;
+      const get = async () => (await alice.get(base)).body;
+      return {
+        id: id as string,
+        repo,
+        alice,
+        get,
+        events: async () => (await alice.get(`${base}/events`)).body as any[],
+        commands: async () => (await alice.get(`${base}/commands`)).body as any[],
+        text: async (name: string) => (await alice.get(`${base}/${name}`)).body as string,
+        cancel: () => alice.post(`${base}/cancel`),
+        /** 答复当前唯一的待处理事项。 */
+        answer: async (value: object) => {
+          const { prompts } = await get();
+          return alice.post(`${base}/prompts/${prompts[0].id}/answer`, value);
+        },
+        sandboxes: () => docker.list({ 'crew.task': id }),
+      };
+    },
+    /** 建立一个工作进程，模型按脚本回答。 */
+    worker(script: Script = {}, options: Partial<WorkerOptions> = {}) {
+      const calls: { role: Role; seen: string }[] = [];
+      const queues = structuredClone({ productManager: requirements, ...script });
+      const worker = new Worker({
+        db, progress, github: server.github, vault, provider: docker, dataDir, concurrency: 1, leaseMs: 6000, log: message => logs.push(message),
+        resolveModel: () => role =>
+          new MastraLanguageModelV2Mock({
+            doStream: async options => {
+              calls.push({ role, seen: JSON.stringify(options.prompt) });
+              const next = queues[role]?.shift();
+              return next ? toolCallStream(next) : createDemoModel(role, 0).doStream(options);
+            },
+          }),
+        ...options,
+      });
+      /** 处理完当前能做的全部工作。 */
+      const run = async () => {
+        await worker.fill();
+        await worker.idle();
+      };
+      return { worker, calls, run };
+    },
+    async close() {
+      await destroyAll(docker, {});
+      await docker.shutdown();
+      await fake.close();
+      await database.drop();
+      rmSync(dataDir, { recursive: true, force: true });
+    },
+  };
+}
+export type Stack = Awaited<ReturnType<typeof startStack>>;

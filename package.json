@@ -15,7 +15,8 @@
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "test:sandbox": "vitest run --config vitest.sandbox.config.ts"
+    "test:sandbox": "vitest run --config vitest.sandbox.config.ts",
+    "test:server": "vitest run --config vitest.server.config.ts"
   },
   "dependencies": {
     "@clack/prompts": "1.9.0",
@@ -23,12 +24,9 @@
     "@mastra/core": "1.91.0",
     "@mastra/libsql": "1.35.1",
     "@mastra/pg": "1.41.1",
-    "@octokit/app": "16.1.5",
-    "drizzle-orm": "0.45.4",
     "e2b": "2.68.0",
     "hono": "4.13.28",
     "pg": "8.23.1",
-    "pg-boss": "12.43.0",
     "zod": "4.6.7"
   },
   "devDependencies": {

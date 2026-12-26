@@ -46,7 +46,7 @@ export type EngineEventBody =
   | { type: 'task_resumed' }
   /** error 表示不是用户中断，而是模型接口出错；任务仍可继续。 */
   | { type: 'task_interrupted'; error?: string }
-  | { type: 'task_finished'; status: 'completed' | 'rejected' | 'failed'; error?: string; reportPath?: string };
+  | { type: 'task_finished'; status: 'completed' | 'rejected' | 'failed' | 'cancelled'; error?: string; reportPath?: string };
 
 export type EngineEvent = { taskId: string; at: string } & EngineEventBody;
 export type EngineListener = (event: EngineEvent) => void;

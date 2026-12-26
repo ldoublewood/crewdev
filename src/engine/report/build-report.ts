@@ -3,7 +3,7 @@ import { ROLES } from '../config/config.js';
 import { designSchemaFor, requirementsSchema, type Design, type Requirements } from '../documents/schemas.js';
 import { evidenceProblem } from '../execution/command-policy.js';
 import { sayIn } from '../language.js';
-import type { FileChange, Worktree } from '../git/worktree.js';
+import type { FileChange, TaskRepository } from '../git/task-repository.js';
 import { failuresOf } from '../workflow/crew-workflow.js';
 import type { CheckedCriterion, CheckedDefect, CommandRecord, TaskStore } from '../store/task-store.js';
 import { conclude, type Verdict, type VerdictReason } from '../verification/conclusion.js';
@@ -52,7 +52,7 @@ export interface Report {
 
 export interface ReportInput {
   store: TaskStore;
-  worktree: Worktree;
+  worktree: TaskRepository;
   config: CrewConfig;
   /** 流程没有正常走完时的原因。 */
   error?: string;
@@ -128,7 +128,7 @@ export async function buildReport({ store, worktree, config, error }: ReportInpu
 }
 
 /** 已有测试与起点比较，测试员新增的测试与它提交时比较，都看最终版本。 */
-async function detectWeakening(worktree: Worktree, base: string, head: string, testCommits: string[]): Promise<Weakening[]> {
+async function detectWeakening(worktree: TaskRepository, base: string, head: string, testCommits: string[]): Promise<Weakening[]> {
   const found = new Map<string, Weakening>();
   for (const from of [base, ...testCommits]) {
     const versions: FileVersion[] = [];
@@ -149,7 +149,7 @@ async function detectWeakening(worktree: Worktree, base: string, head: string, t
   return [...found.values()];
 }
 
-async function collectRisks(worktree: Worktree, base: string, head: string, claimed: { file: string; line: number; reason: string }[]): Promise<Report['risks']> {
+async function collectRisks(worktree: TaskRepository, base: string, head: string, claimed: { file: string; line: number; reason: string }[]): Promise<Report['risks']> {
   const risks: Report['risks'] = [];
   for (const { path, status } of await worktree.changedFiles(base, head)) {
     if (SENSITIVE.test(path)) risks.push({ file: path, line: 1, reason: `sensitive:${status}`, source: 'program' });

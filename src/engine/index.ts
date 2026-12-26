@@ -1,4 +1,4 @@
-import { existsSync, rmSync } from 'node:fs';
+import { rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -13,10 +13,8 @@ import { readConfig, ROLES, writeDefaultConfig, type CrewConfig, type Role, type
 import { CrewError } from './errors.js';
 import type { EngineEventBody, EngineListener } from './events.js';
 import { CommandRunner } from './execution/command-runner.js';
-import { killLeftovers } from './execution/leftovers.js';
-import { LocalEnvironment } from './execution/local-environment.js';
-import { countUncommitted, findRepoRoot } from './git/repository.js';
-import { Worktree } from './git/worktree.js';
+import { LocalBackend } from './local-backend.js';
+import { findRepoRoot } from './git/repository.js';
 import { createRedactor, resolveModel as resolveConfiguredModel } from './models/resolve-model.js';
 import { checkResponse, type UserPrompt, type UserResponse } from './prompts.js';
 import { buildReport } from './report/build-report.js';
@@ -24,6 +22,7 @@ import { renderMarkdown } from './report/render-markdown.js';
 import type { Verdict, VerdictReason } from './verification/conclusion.js';
 import { isTestFile } from './verification/test-files.js';
 import { RepoStore, type TaskRecord, type TaskStore } from './store/task-store.js';
+import type { WorkspaceBackend } from './workspace-backend.js';
 import { createCrewWorkflow, WORKFLOW_ID, type Workbench } from './workflow/crew-workflow.js';
 
 export type { ApprovalAnswer, ApprovalRequest } from './approvals.js';
@@ -40,6 +39,8 @@ export interface EngineOptions {
   homeDir?: string;
   /** 替换模型的来源，供测试使用。 */
   resolveModel?: (role: Role, model: string) => MastraModelConfig;
+  /** 任务在哪里进行，默认在本机。 */
+  backend?: WorkspaceBackend;
 }
 
 export type TaskOutcome =
@@ -81,6 +82,7 @@ export class Engine {
     readonly repoRoot: string,
     private readonly tasks: RepoStore,
     private readonly resolveModel: NonNullable<EngineOptions['resolveModel']>,
+    private readonly backend: WorkspaceBackend,
   ) {}
 
   static async open(options: EngineOptions): Promise<Engine> {
@@ -88,7 +90,8 @@ export class Engine {
     process.env['MASTRA_TELEMETRY_DISABLED'] = '1';
     const repoRoot = await findRepoRoot(options.cwd);
     const homeDir = options.homeDir ?? process.env[PRODUCT.homeEnvVar] ?? join(homedir(), PRODUCT.homeDirName);
-    return new Engine(repoRoot, new RepoStore(homeDir, repoRoot), options.resolveModel ?? resolveConfiguredModel);
+    const tasks = new RepoStore(homeDir, repoRoot);
+    return new Engine(repoRoot, tasks, options.resolveModel ?? resolveConfiguredModel, options.backend ?? new LocalBackend(repoRoot, tasks.cacheDir));
   }
 
   /** 订阅事件流，返回取消订阅的函数。 */
@@ -148,7 +151,7 @@ export class Engine {
   async inspectWorkFiles(taskId: string): Promise<{ path: string; branch?: string; unfinished: boolean; uncommitted: boolean }> {
     const store = this.tasks.open(taskId);
     const { status } = store.readTask();
-    const worktree = existsSync(store.worktreePath) ? await Worktree.open(this.repoRoot, store) : undefined;
+    const worktree = this.backend.hasFiles(store) ? await this.backend.openRepository(store) : undefined;
     return {
       path: store.worktreePath,
       branch: worktree?.record.branch ?? store.readWorktree()?.branch,
@@ -177,14 +180,7 @@ export class Engine {
     const store = this.tasks.open(taskId);
     const unlock = store.lock();
     try {
-      killLeftovers(store.dir);
-      let backupRef: string | undefined;
-      if (existsSync(store.worktreePath) && store.readWorktree()) {
-        const worktree = await Worktree.open(this.repoRoot, store);
-        backupRef = await worktree.setAside();
-        await worktree.remove(this.repoRoot);
-      }
-      store.removeWorkFiles();
+      const backupRef = await this.backend.clean(store);
       store.writeTask({ ...store.readTask(), cleaned: true });
       return { backupRef };
     } finally {
@@ -293,23 +289,14 @@ export class Engine {
   private prepareWorkbench(store: TaskStore, config: CrewConfig, signal: AbortSignal, emit: (body: EngineEventBody) => void) {
     let opened: Promise<Workbench> | undefined;
     const open = async (): Promise<Workbench> => {
-      const isNew = !store.readWorktree();
-      const worktree = await Worktree.open(this.repoRoot, store);
+      const isNew = !this.backend.hasRepository(store);
+      const worktree = await this.backend.openRepository(store);
       if (isNew) {
-        const uncommittedFiles = await countUncommitted(this.repoRoot);
+        const uncommittedFiles = await this.backend.countUncommitted();
         emit({ type: 'worktree_ready', branch: worktree.record.branch, path: worktree.path, uncommittedFiles });
       }
-      const { allow, timeoutSeconds, isolation, readOnlyPaths, env: envNames } = config.commands;
-      const env = await LocalEnvironment.open({
-        root: worktree.path,
-        taskDir: store.dir,
-        home: join(store.dir, 'home'),
-        cacheDir: this.tasks.cacheDir,
-        // 只读的 git 命令要用到仓库的 .git 目录。
-        readOnlyPaths: [worktree.record.commonDir, ...readOnlyPaths],
-        envNames,
-        isolation,
-      });
+      const { allow, timeoutSeconds } = config.commands;
+      const env = await this.backend.openEnvironment(store, worktree, config);
       const runner = new CommandRunner({
         env,
         store,
@@ -375,21 +362,25 @@ export class Engine {
       const rejected = [store.readGate('requirements'), store.readGate('design')].some(g => g.decision === 'rejected');
       if (rejected) {
         // 目录可能在上次退出前已经移除。
-        if (existsSync(store.worktreePath)) await (await Worktree.open(this.repoRoot, store)).removeIfUnused(this.repoRoot);
+        if (this.backend.hasFiles(store)) await (await this.backend.openRepository(store)).removeIfUnused();
+        await this.backend.release(store);
         store.writeTask({ ...task, status: 'rejected' });
         emit({ type: 'task_finished', status: 'rejected' });
         return { taskId: store.id, status: 'rejected' };
       }
-      const worktree = await Worktree.open(this.repoRoot, store);
+      const worktree = await this.backend.openRepository(store);
       const report = await buildReport({ store, worktree, config });
       const reportPath = store.writeReport(report, renderMarkdown(report, config.language));
       store.writeTask({ ...task, status: 'completed' });
       emit({ type: 'task_finished', status: 'completed', reportPath });
+      const commits = (await worktree.commits()).length;
+      await this.backend.release(store);
       const { verdict, reason } = report.conclusion;
-      return { taskId: store.id, status: 'completed', branch: worktree.record.branch, commits: (await worktree.commits()).length, verdict, reason, reportPath };
+      return { taskId: store.id, status: 'completed', branch: worktree.record.branch, commits, verdict, reason, reportPath };
     }
     const message = errorMessage(error) ?? `workflow ${workflowStatus}`;
     const reportPath = await this.reportFailure(store, config, message);
+    await this.backend.release(store);
     store.writeTask({ ...task, status: 'failed', error: message });
     emit({ type: 'task_finished', status: 'failed', error: message, reportPath });
     return { taskId: store.id, status: 'failed', error: message, reportPath };
@@ -397,9 +388,9 @@ export class Engine {
 
   /** 中途失败也要如实报告做到了哪一步。报告本身出错时不能掩盖原来的错误。 */
   private async reportFailure(store: TaskStore, config: CrewConfig, error: string): Promise<string | undefined> {
-    if (!store.readWorktree()) return undefined;
+    if (!this.backend.hasRepository(store)) return undefined;
     try {
-      const report = await buildReport({ store, worktree: await Worktree.open(this.repoRoot, store), config, error });
+      const report = await buildReport({ store, worktree: await this.backend.openRepository(store), config, error });
       return store.writeReport(report, renderMarkdown(report, config.language));
     } catch {
       return undefined;

@@ -1,5 +1,3 @@
-import { existsSync } from 'node:fs';
-import { join } from 'node:path';
 import type { Role } from '../config/config.js';
 import type { ApprovalAnswer, ApprovalRequest } from '../approvals.js';
 import type { EngineEventBody } from '../events.js';
@@ -64,7 +62,8 @@ export class CommandRunner {
     const { timeoutSeconds, recheckOf } = options;
     const { env, store, signal, emit, redact } = this.options;
     signal.throwIfAborted();
-    const verdict = classifyCommand(command, { root: env.root, isolated: env.isolation !== 'none', allowPrefixes: this.options.allowPrefixes, language: this.options.language, hasLocalBin: name => existsSync(join(env.root, 'node_modules', '.bin', name)) });
+    const installed = await env.installedCommands();
+    const verdict = classifyCommand(command, { root: env.root, isolated: env.isolation !== 'none', allowPrefixes: this.options.allowPrefixes, language: this.options.language, hasLocalBin: name => installed.has(name) });
     const base = {
       role,
       command: redact(command),

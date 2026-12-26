@@ -1,6 +1,7 @@
 import type { WorkspaceFilesystem } from '@mastra/core/workspace';
 
-export type Isolation = 'none' | 'bwrap' | 'seatbelt';
+/** docker 和 e2b 是云端沙箱，其余是本机的系统隔离。 */
+export type Isolation = 'none' | 'bwrap' | 'seatbelt' | 'docker' | 'e2b';
 
 export interface RunOptions {
   timeoutMs: number;
@@ -27,6 +28,8 @@ export interface ExecutionEnvironment {
   /** allowPath 进一步限制可以写哪些文件，参数是相对任务目录的路径。 */
   filesystem(access: 'read' | 'write', allowPath?: (path: string) => boolean): WorkspaceFilesystem;
   run(command: string, options: RunOptions): Promise<RunResult>;
+  /** 依赖里已经安装的命令名，例如 node_modules/.bin 里的 vitest。 */
+  installedCommands(): Promise<ReadonlySet<string>>;
   /** 结束所有还在运行的命令。 */
   close(): Promise<void>;
 }

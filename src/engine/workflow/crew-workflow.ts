@@ -27,7 +27,7 @@ import { costOf, type ModelUsage } from '../budget/pricing.js';
 import type { CommandRunner } from '../execution/command-runner.js';
 import type { ExecutionEnvironment } from '../execution/environment.js';
 import { describeFiles } from '../git/repository.js';
-import type { Worktree } from '../git/worktree.js';
+import type { TaskRepository } from '../git/task-repository.js';
 import { createCommandTool, createDeleteTool, createRoleWorkspace, createTesterWorkspace } from '../roles/role-tools.js';
 import { checkClaims, findFailedEvidence } from '../verification/check-claims.js';
 import { isTestFile } from '../verification/test-files.js';
@@ -59,7 +59,7 @@ export function failuresOf({ checked = [], defects = [] }: VerificationRound): F
 }
 
 export interface Workbench {
-  worktree: Worktree;
+  worktree: TaskRepository;
   env: ExecutionEnvironment;
   runner: CommandRunner;
 }
@@ -155,7 +155,7 @@ export function createCrewWorkflow(ctx: WorkflowContext) {
     return new Promise<R>(() => {});
   };
   const readOnly = (env: ExecutionEnvironment) => ({ workspace: createRoleWorkspace(env, 'read') });
-  const setAside = async (worktree: Worktree, reason: 'interrupted' | 'tester') => {
+  const setAside = async (worktree: TaskRepository, reason: 'interrupted' | 'tester') => {
     const ref = await worktree.setAside();
     if (ref) ctx.emit({ type: 'changes_set_aside', reason, ref });
   };
@@ -212,7 +212,7 @@ export function createCrewWorkflow(ctx: WorkflowContext) {
 
   const noChanges = '没有任何文件改动。如果确实不需要改动，请设置 noChangesNeeded 并说明原因。';
   /** 新文件过多时提醒一次；工程师确认无误后再次提交即可通过。 */
-  const createBulkCheck = (worktree: Worktree) => {
+  const createBulkCheck = (worktree: TaskRepository) => {
     let warned = false;
     return async () => {
       const files = await worktree.untrackedFiles();
@@ -222,7 +222,7 @@ export function createCrewWorkflow(ctx: WorkflowContext) {
       return `有 ${files.length} 个新文件，位于 ${folders}。如果是依赖、缓存或构建产物，请删除或写进 .gitignore；如果确实需要，请再次提交。`;
     };
   };
-  const engineerDeliverable = (worktree: Worktree, tooMany = createBulkCheck(worktree)) => ({
+  const engineerDeliverable = (worktree: TaskRepository, tooMany = createBulkCheck(worktree)) => ({
     document: {
       tool: 'submit_task',
       description: '当前工作完成后提交说明',

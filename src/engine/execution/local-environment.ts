@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { LocalSandbox, type WorkspaceFilesystem } from '@mastra/core/workspace';
 import type { ExecutionEnvironment, Isolation, RunOptions, RunResult } from './environment.js';
@@ -19,6 +19,8 @@ export interface LocalEnvironmentOptions {
   envNames: string[];
   isolation: 'auto' | 'off';
 }
+
+type LocalIsolation = Extract<Isolation, 'none' | 'bwrap' | 'seatbelt'>;
 
 const MAX_OUTPUT_BYTES = 1024 * 1024;
 
@@ -44,7 +46,7 @@ export class LocalEnvironment implements ExecutionEnvironment {
     return LocalEnvironment.start(options, 'none');
   }
 
-  private static async start(options: LocalEnvironmentOptions, isolation: Isolation): Promise<LocalEnvironment> {
+  private static async start(options: LocalEnvironmentOptions, isolation: LocalIsolation): Promise<LocalEnvironment> {
     const env: NodeJS.ProcessEnv = { PATH: process.env['PATH'], HOME: options.home, LANG: process.env['LANG'] ?? 'C.UTF-8', CI: '1', [TASK_MARKER]: options.taskDir };
     Object.assign(env, cacheVariables(options.cacheDir, options.home));
     for (const name of options.envNames) if (process.env[name] !== undefined) env[name] = process.env[name];
@@ -84,6 +86,11 @@ export class LocalEnvironment implements ExecutionEnvironment {
       timedOut: result.timedOut ?? false,
       durationMs: Date.now() - started,
     };
+  }
+
+  async installedCommands(): Promise<ReadonlySet<string>> {
+    const dir = join(this.root, 'node_modules', '.bin');
+    return new Set(existsSync(dir) ? readdirSync(dir) : []);
   }
 
   async close(): Promise<void> {

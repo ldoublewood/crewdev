@@ -27,17 +27,17 @@ AI 写代码很快，难的是判断“这次能不能合并”。crewdev 的重
 | [网页版](docs/install.md#网页版) | 连接自己的 GitHub 仓库，在网页上操作 | Docker、GitHub 账号、模型密钥 |
 | [本机命令行](docs/install.md#本机命令行) | 在本机仓库里直接用，不需要 GitHub | 模型密钥 |
 
-三种用法都要先装好 Node.js 22.13 以上和 Git。
+前两种只需要 Docker；本机命令行需要 Node.js 22.13 以上。演示、开发和生产环境共用同一份 `docker-compose.yml`，用 `.env` 切换。
 
 ## 一分钟看演示
 
 不需要 GitHub 账号，不需要模型密钥，不花钱：
 
 ```bash
-git clone https://github.com/ldoublewood/crewdev.git && cd crewdev && node scripts/cloud-dev.mjs --demo
+git clone https://github.com/ldoublewood/crewdev.git && cd crewdev && cp .env.example .env && CREW_MODE=demo docker compose up --build
 ```
 
-打开终端里显示的网址，点“用 GitHub 登录”，再点“开始任务”。你会看到测试员发现工程师留下的错误，退回返工，程序复核通过，最后创建合并请求。
+第一次构建需要几分钟。看到“演示模式已启动”后，打开 `http://localhost:8787`，点“用 GitHub 登录”，再点“开始任务”。你会看到测试员发现工程师留下的错误，退回返工，程序复核通过，最后创建合并请求。
 
 ![演示的验收报告](docs/images/report.png)
 

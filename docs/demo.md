@@ -8,19 +8,33 @@
 | 对方问“真实的模型行不行” | 演示模式里填入真实密钥 | 加一个模型密钥，每个任务约 0.02 美元 |
 | 想展示真实的 GitHub 合并请求 | 用你已经配好的网页版 | 提前准备一个测试仓库 |
 | 对方问“能做出什么” | 打开 [2048 案例](cases/2048.md)，或直接运行生成的游戏 | 不需要 |
-| 对方想在自己电脑上试 | 让对方运行演示模式 | 对方电脑上要有 Node.js、Git 和 Docker |
+| 对方想在自己电脑上试 | 让对方运行演示模式 | 对方电脑上要有 Docker |
 
 GitHub App 每个人只需要创建一次。你已经配置好的话，演示时不用再动它；别人看你操作，也不需要任何账号。
 
 ## 演示模式
 
 ```bash
-node scripts/cloud-dev.mjs --demo
+cp -n .env.example .env; CREW_MODE=demo docker compose up --build
 ```
 
-打开 `http://localhost:8788`。它和真实的网页版互不影响，可以同时运行。每次启动都是全新的状态，按 `Ctrl+C` 后不留任何数据。
+看到“演示模式已启动”后，打开 `http://localhost:8787`，按 `Ctrl+C` 停止。每次启动都是全新的状态，不影响正式使用的数据。
 
-第一次运行要下载依赖和镜像，**请提前运行一次**。之后模拟模型的演示不需要联网。
+第一次运行要下载和构建镜像，**请提前运行一次**。之后模拟模型的演示不需要联网。
+
+### 和正式的网页版同时运行
+
+换一个项目名和端口，打开 `http://localhost:8788`：
+
+```bash
+CREW_MODE=demo APP_PORT=8788 docker compose -p crewdev-demo up --build
+```
+
+演示结束后清理：
+
+```bash
+CREW_MODE=demo APP_PORT=8788 docker compose -p crewdev-demo down -v
+```
 
 ### 讲解顺序（约 3 分钟）
 

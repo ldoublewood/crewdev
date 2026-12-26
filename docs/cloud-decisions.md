@@ -468,9 +468,14 @@ corepack pnpm test:server
 
 `corepack pnpm test:server` 现在还需要 Chromium，可以用 `CHROMIUM_PATH` 指定位置。网页测试会把截图存到 `out/shots/`。
 
-### 安装与演示（2026-12-26）
+### 部署方式（2026-12-26）
 
-安装步骤见 [`install.md`](install.md)。`scripts/cloud-dev.mjs` 用一条命令完成全部准备：
+步骤见 [`install.md`](install.md)。
 
-- **创建 GitHub App 使用官方的“App 清单”**：设置由程序填好，用户只点一次创建，密钥自动取回。流程按官方文档实现，用模拟接口测试过，**还没有在真实 GitHub 上走过**，所以保留了手工方式（`--manual`）。
-- **演示模式**（`--demo`）使用单独的入口 `src/demo/main.ts`，GitHub 由 `src/demo/local-github.ts` 模拟，自动测试用的也是它。正式后台不引用演示代码，也没有能切换成模拟 GitHub 的配置项，避免被误用来绕过登录。
+- **所有环境共用一份 `docker-compose.yml`**，差别由 `.env` 控制；源代码库只维护 `.env.example`，默认是开发环境的参数，并注明生产环境的建议值。附加服务（本机沙箱镜像、HTTPS）用 `COMPOSE_PROFILES` 开关。
+- **创建 GitHub App 使用官方的“App 清单”**：设置由程序填好，用户只点一次创建，密钥自动取回，保存在数据卷里。设置页面需要日志里的一次性代码，防止别人抢先成为所有者。用模拟接口测试过，**还没有在真实 GitHub 上走过**，所以保留了手工填写的方式。
+- **开发环境把本机的 Docker 接口交给后台容器**，后台因此拥有这台电脑的管理权限，只适合自己使用。它从不交给沙箱。生产环境连接单独的沙箱服务器，或使用 E2B，不挂载这个接口。
+- **不安全就拒绝启动**：`PUBLIC_URL` 不是本机地址时，检查 HTTPS、数据库密码、主密钥、沙箱位置、gVisor 和资源限制（`src/server/prepare.ts`）。
+- **私钥用 base64 写进参数**，不用文件挂载：Docker 服务可能由另一个用户运行，看不到用户目录里的文件。
+- **演示模式**（`CREW_MODE=demo`）使用单独的数据库、目录和沙箱名称。GitHub 由 `src/demo/local-github.ts` 模拟，自动测试用的也是它。正式模式不加载演示代码，也没有能切换成模拟 GitHub 的配置项。
+- 没有条件验证的：gVisor、连接加密的沙箱服务器、用真实域名申请证书（用本机证书测过转发）。

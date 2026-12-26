@@ -1,0 +1,114 @@
+# 所有环境共用这一份文件。开发、生产、演示的差别全部由 .env 控制，参数说明见 .env.example。
+name: crewdev
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: ${LOG_MAX_SIZE}
+    max-file: ${LOG_MAX_FILES}
+
+services:
+  app:
+    build: .
+    image: ${APP_IMAGE}
+    init: true
+    user: ${APP_USER}
+    restart: ${RESTART_POLICY}
+    # 停止时要保存进度、暂停沙箱
+    stop_grace_period: 60s
+    mem_limit: ${APP_MEMORY_LIMIT}
+    logging: *logging
+    depends_on:
+      db:
+        condition: service_healthy
+      sandbox-image:
+        condition: service_completed_successfully
+        # 沙箱不在本机时不需要这一步
+        required: false
+    ports:
+      - ${BIND_ADDRESS}:${APP_PORT}:${APP_PORT}
+    environment:
+      CREW_MODE: ${CREW_MODE}
+      PUBLIC_URL: ${PUBLIC_URL}
+      HOST: 0.0.0.0
+      PORT: ${APP_PORT}
+      DATA_DIR: /data
+      DATABASE_URL: postgres://crewdev:${DB_PASSWORD}@db:5432/crewdev
+      MASTER_KEY: ${MASTER_KEY}
+      REGISTRATION: ${REGISTRATION}
+      ALLOWED_LOGINS: ${ALLOWED_LOGINS}
+      GITHUB_APP_SLUG: ${GITHUB_APP_SLUG}
+      GITHUB_APP_ID: ${GITHUB_APP_ID}
+      GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID}
+      GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET}
+      GITHUB_PRIVATE_KEY_BASE64: ${GITHUB_PRIVATE_KEY_BASE64}
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY}
+      PARK_AFTER_DAYS: ${PARK_AFTER_DAYS}
+      SANDBOX_PROVIDER: ${SANDBOX_PROVIDER}
+      SANDBOX_NAMESPACE: ${SANDBOX_NAMESPACE}
+      SANDBOX_IMAGE: ${SANDBOX_IMAGE}
+      SANDBOX_RUNTIME: ${SANDBOX_RUNTIME}
+      SANDBOX_MEMORY_MB: ${SANDBOX_MEMORY_MB}
+      SANDBOX_CPUS: ${SANDBOX_CPUS}
+      SANDBOX_PIDS: ${SANDBOX_PIDS}
+      SANDBOX_ALLOW_UNENFORCED_LIMITS: ${SANDBOX_ALLOW_UNENFORCED_LIMITS}
+      DOCKER_HOST: ${SANDBOX_DOCKER_HOST}
+      DOCKER_TLS_VERIFY: ${SANDBOX_DOCKER_TLS_VERIFY}
+      DOCKER_CERT_PATH: /certs
+      E2B_API_KEY: ${E2B_API_KEY}
+      E2B_TEMPLATE: ${E2B_TEMPLATE}
+    volumes:
+      - data:/data
+      # 下面两项不需要时，把 .env 里的路径设为 /dev/null，就不会把任何东西交给容器
+      - ${SANDBOX_DOCKER_SOCKET}:/var/run/docker.sock
+      - ${SANDBOX_DOCKER_CERTS}:/certs:ro
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:' + process.env.PORT + '/health').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
+
+  # 数据库只在内部网络可见，不对外开放端口
+  db:
+    image: postgres:16
+    restart: ${RESTART_POLICY}
+    mem_limit: ${DB_MEMORY_LIMIT}
+    logging: *logging
+    environment:
+      POSTGRES_USER: crewdev
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+    volumes:
+      - db:/var/lib/postgresql/data
+    healthcheck:
+      # 通过网络端口检查：初始化期间的临时服务只监听本地套接字
+      test: [CMD, pg_isready, --quiet, --host=127.0.0.1, --username=crewdev]
+      interval: 2s
+      timeout: 5s
+      retries: 60
+
+  # 只负责生成沙箱镜像，执行完就退出。COMPOSE_PROFILES 包含 local-sandbox 时启用
+  sandbox-image:
+    profiles: [local-sandbox]
+    build: ./sandbox
+    image: ${SANDBOX_IMAGE}
+    network_mode: none
+    command: ['true']
+
+  # 自动申请和续期 HTTPS 证书。COMPOSE_PROFILES 包含 https 时启用
+  https:
+    profiles: [https]
+    image: caddy:2
+    restart: ${RESTART_POLICY}
+    logging: *logging
+    command: [caddy, reverse-proxy, --from, '${DOMAIN}', --to, 'app:${APP_PORT}']
+    ports:
+      - 80:80
+      - 443:443
+    volumes:
+      - certificates:/data
+
+volumes:
+  db:
+  data:
+  certificates:

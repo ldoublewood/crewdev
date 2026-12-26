@@ -23,6 +23,14 @@ corepack pnpm install
 
 `test-live` 里是真实模型的测试，**会产生费用**，只能手动运行，用法写在每个文件开头。
 
+## 在容器里运行改过的代码
+
+```bash
+docker compose up -d --build
+```
+
+所有环境只维护一份 `docker-compose.yml` 和一份 `.env.example`。新增参数时，要在 `.env.example` 里写清楚用途，并用【生产】标出建议值；`test-server/setup.test.ts` 会检查有没有遗漏。
+
 ## 代码结构
 
 | 目录 | 内容 |
@@ -33,7 +41,7 @@ corepack pnpm install
 | `src/server` | 后台：账号、密钥、任务、接口、推送 |
 | `src/demo` | 演示模式：模拟的 GitHub 和预先写好的模型回答 |
 | `web` | 网页（React） |
-| `scripts` | 一条命令启动网页版 |
+| `sandbox` | 沙箱镜像 |
 | `examples` | 5 个示例任务，带隐藏检查和参考答案 |
 
 依赖方向是固定的：引擎不知道沙箱和后台，正式后台不引用演示代码，由 `test/boundaries.test.ts` 检查。

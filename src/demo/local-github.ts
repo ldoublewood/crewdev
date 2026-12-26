@@ -19,9 +19,9 @@ interface LocalRepository {
 /**
  * 在本机模拟 GitHub，供自动测试和演示模式使用，正式的后台不会用到它。
  * 按官方文档检查签名、授权码和令牌范围，代码通过真实的 Git 协议提供。
- * viewer 是在浏览器里点“用 GitHub 登录”时的用户。
+ * viewer 是在浏览器里点“用 GitHub 登录”时的用户；publicBase 是浏览器访问它的地址，默认与监听地址相同。
  */
-export async function startLocalGitHub(viewer = 'alice') {
+export async function startLocalGitHub(viewer = 'alice', publicBase?: string) {
   const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048, publicKeyEncoding: { type: 'spki', format: 'pem' }, privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
   const users: Record<string, number> = { alice: 101, bob: 102, demo: 103, mallory: 666 };
   const repositories: LocalRepository[] = [];
@@ -99,7 +99,7 @@ export async function startLocalGitHub(viewer = 'alice') {
       const repo = allowed.find(r => r.fullName === permission?.[1]);
       const pullPath = allowed.find(r => url.pathname === `/repos/${r.fullName}/pulls`);
       if (pullPath && scope.permissions['pull_requests'] === 'write') {
-        const show = (p: (typeof pulls)[number]) => ({ number: p.number, html_url: `${base}/${p.repo}/pull/${p.number}` });
+        const show = (p: (typeof pulls)[number]) => ({ number: p.number, html_url: `${publicBase ?? base}/${p.repo}/pull/${p.number}` });
         if (request.method === 'GET') {
           const head = url.searchParams.get('head')!.split(':')[1];
           return reply(response, 200, pulls.filter(p => p.repo === pullPath.fullName && p.head === head).map(show));
@@ -164,8 +164,10 @@ export async function startLocalGitHub(viewer = 'alice') {
 
   await new Promise<void>(done => server.listen(0, '127.0.0.1', done));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  const options: GitHubOptions = { appId: '12345', clientId: 'client-id', clientSecret: 'client-secret-value', privateKey, webUrl: base, apiUrl: base };
+  const options: GitHubOptions = { appId: '12345', clientId: 'client-id', clientSecret: 'client-secret-value', privateKey, webUrl: publicBase ?? base, apiUrl: base };
   return {
+    /** 实际监听的地址。 */
+    address: base,
     options,
     users,
     repositories,

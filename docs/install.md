@@ -4,8 +4,9 @@
 
 | | 演示模式 | 网页版 | 本机命令行 |
 |---|---|---|---|
-| [Node.js](https://nodejs.org) 22.13 以上、[Git](https://git-scm.com) | 需要 | 需要 | 需要 |
-| [Docker](https://docs.docker.com/get-started/get-docker/)，已启动 | 需要 | 需要 | 不需要 |
+| [Docker](https://docs.docker.com/get-started/get-docker/)，已启动，含 Compose 2.20 以上 | 需要 | 需要 | 不需要 |
+| [Node.js](https://nodejs.org) 22.13 以上 | 不需要 | 不需要 | 需要 |
+| [Git](https://git-scm.com) | 下载代码时使用 | 下载代码时使用 | 需要 |
 | GitHub 账号 | 不需要 | 需要 | 不需要 |
 | 模型密钥，例如 [DeepSeek](https://platform.deepseek.com) | 不需要 | 需要 | 需要 |
 
@@ -17,32 +18,59 @@
 git clone https://github.com/ldoublewood/crewdev.git && cd crewdev
 ```
 
+## 所有环境共用一份配置
+
+演示、开发和生产使用同一份 [`docker-compose.yml`](../docker-compose.yml)，差别全部在 `.env` 里：
+
+1. 复制 [`.env.example`](../.env.example) 为 `.env`。**默认就是开发环境的参数，不用修改就能启动。**
+2. 需要其他环境时，修改 `.env` 里的参数。每个参数都有说明，标着【生产】的是生产环境的建议值。
+
+`.env` 里有密钥，已被 Git 忽略，不要提交。
+
+> Docker 接口不在默认位置时（例如 rootless Docker），要修改 `.env` 里的 `SANDBOX_DOCKER_SOCKET`。用 `docker context inspect --format '{{.Endpoints.docker.Host}}'` 查看位置，去掉开头的 `unix://`。设置了环境变量 `DOCKER_HOST` 时以它为准。
+
 ## 演示模式
 
 ```bash
-node scripts/cloud-dev.mjs --demo
+cp -n .env.example .env; CREW_MODE=demo docker compose up --build
 ```
 
-脚本会自动安装依赖、准备沙箱和数据库。第一次要下载内容，时间取决于网速；之后十几秒就能启动。按 `Ctrl+C` 停止，演示的数据和容器会一起清除。
+打开 `http://localhost:8787`。第一次要下载和构建镜像，需要几分钟；之后约十秒就能启动。按 `Ctrl+C` 停止。
+
+演示使用单独的数据库和目录，每次启动都是全新的状态。想和正式的网页版同时运行，见[演示指南](demo.md#和正式的网页版同时运行)。
 
 ## 网页版
 
+### 启动
+
 ```bash
-node scripts/cloud-dev.mjs
+cp -n .env.example .env; docker compose up -d --build && docker compose logs -f app
 ```
 
-第一次运行时跟着网页走，大约两分钟：
+第一次启动时，日志里会显示一个网址。打开它，大约两分钟完成设置：
 
-1. **创建 GitHub App。**打开终端里显示的网址，点“去 GitHub 创建”，再点 GitHub 页面上的 **Create GitHub App**。名称和权限都已填好，密钥由程序自动取回，不需要复制。
+1. **创建 GitHub App。**点“去 GitHub 创建”，再点 GitHub 页面上的 **Create GitHub App**。名称和权限都已填好，密钥由程序自动取回，不需要复制。
 2. **选择仓库。**点“去选择仓库”，选 **Only select repositories**，勾选要用的仓库，点 **Install**。仓库里至少要有一个提交。
 3. **登录。**安装后会自动回来登录。
 4. **填写模型密钥。**在“密钥和仓库”页面选择厂商，粘贴密钥。
 
+看日志时按 `Ctrl+C` 只是退出查看，后台会继续运行。
+
 GitHub App 是 GitHub 给第三方程序授权的方式。这个 App 只属于你，只能读写你选中的仓库的内容和合并请求。
 
-以后启动都用同一条命令，不再需要上面的步骤。按 `Ctrl+C` 会保存进度后停止，没做完的任务下次启动时继续。
+### 日常操作
 
-> 浏览器要和后台在同一台电脑上。后台在远程服务器上时，先在自己的电脑上运行 `ssh -L 8787:127.0.0.1:8787 用户名@服务器`，再打开 `http://127.0.0.1:8787`。
+| 要做什么 | 命令 |
+|---|---|
+| 启动 | `docker compose up -d` |
+| 停止（保存进度，数据保留） | `docker compose down` |
+| 查看状态 | `docker compose ps` |
+| 查看日志 | `docker compose logs -f app` |
+| 修改 `.env` 后生效 | `docker compose up -d` |
+
+停止时没做完的任务，下次启动会接着做。**不要加 `-v`**，它会删除全部数据。
+
+> 浏览器要和后台在同一台电脑上。开发环境的后台在远程服务器上时，先在自己的电脑上运行 `ssh -L 8787:127.0.0.1:8787 用户名@服务器`，再打开 `http://127.0.0.1:8787`。
 
 ### 增加或更换仓库
 
@@ -51,6 +79,49 @@ GitHub App 是 GitHub 给第三方程序授权的方式。这个 App 只属于�
 ### 使用命令行操作网页版
 
 先按下面安装命令行，然后运行 `crewdev login http://127.0.0.1:8787`。用法见[使用说明](usage.md#从命令行使用网页版)。
+
+## 生产环境
+
+**还没有在真实服务器上部署过。**下面的步骤已经准备好，但其中的 gVisor 和沙箱服务器连接没有条件测试。正式给别人使用之前，还缺少邀请码、用量限制和监控，也需要请专业人员做一次独立的安全检查。
+
+### 服务器
+
+| 服务器 | 用途 | 建议配置 |
+|---|---|---|
+| 后台 | 网页、数据库、密钥 | 2 核 4 GB |
+| 沙箱 | 只运行用户的代码，不放任何密钥 | 4 核 8 GB，安装 Docker 和 [gVisor](https://gvisor.dev/docs/user_guide/install/) |
+
+使用 E2B 时不需要沙箱服务器。
+
+### 步骤
+
+1. 准备一个域名，解析到后台服务器，开放 80 和 443 端口。
+2. 使用沙箱服务器时，在它上面开启 [Docker 的加密远程连接](https://docs.docker.com/engine/security/protect-access/)，**只允许后台服务器访问 2376 端口**，再生成沙箱镜像：`docker build -t 镜像名 sandbox`。
+3. 在后台服务器上复制 `.env.example` 为 `.env`，把每个标有【生产】的参数改成建议值。至少要改这些：
+
+   | 参数 | 改成 |
+   |---|---|
+   | `COMPOSE_PROFILES` | `https` |
+   | `RESTART_POLICY` | `unless-stopped` |
+   | `APP_USER` | `1000:1000` |
+   | `PUBLIC_URL`、`DOMAIN` | `https://你的域名`、`你的域名` |
+   | `DB_PASSWORD` | `openssl rand -hex 24` 的结果 |
+   | `MASTER_KEY` | `openssl rand -base64 32` 的结果 |
+   | `SANDBOX_NAMESPACE` | `crewdev-prod` |
+   | `SANDBOX_DOCKER_SOCKET` | `/dev/null` |
+   | `SANDBOX_DOCKER_HOST` | `tcp://沙箱服务器内网地址:2376` |
+   | `SANDBOX_DOCKER_TLS_VERIFY`、`SANDBOX_DOCKER_CERTS` | `1`、证书所在的目录 |
+   | `SANDBOX_IMAGE` | 第 2 步的镜像名 |
+   | `SANDBOX_RUNTIME` | `runsc` |
+   | `SANDBOX_ALLOW_UNENFORCED_LIMITS` | `false` |
+
+   使用 E2B 时，沙箱部分只需要设置 `SANDBOX_PROVIDER=e2b`、`E2B_API_KEY`、`E2B_TEMPLATE` 和 `SANDBOX_DOCKER_SOCKET=/dev/null`。
+
+4. 启动：`docker compose up -d --build && docker compose logs -f app`，打开日志里的网址完成设置。
+
+`PUBLIC_URL` 不是本机地址时，程序会检查关键设置。还在使用默认密码、没有 HTTPS、沙箱隔离不够等情况下会**拒绝启动**，并列出要改的参数。
+
+GitHub App 默认只有创建者能安装。要让其他用户使用，还需要在 GitHub 的 App 设置里把它改为公开。
 
 ## 本机命令行
 
@@ -72,42 +143,49 @@ sudo apt install bubblewrap
 
 | 内容 | 位置 |
 |---|---|
-| 网页版的配置和密钥 | `.env.cloud`、`.env.cloud.pem`（只有你自己能读，不会提交到 Git） |
-| 网页版的数据库 | Docker 卷 `crewdev-dev-pg` |
-| 网页版任务的代码 | `out/cloud-data/` |
+| 网页版的参数和密钥 | `.env`（已被 Git 忽略） |
+| 网页版的数据库 | Docker 卷 `crewdev_db` |
+| 任务的代码、GitHub App 的私钥、自动生成的主密钥 | Docker 卷 `crewdev_data` |
+| HTTPS 证书 | Docker 卷 `crewdev_certificates` |
 | 本机命令行的任务 | `~/.crewdev/` |
-
-**不要弄丢 `.env.cloud`**：里面有加密模型密钥用的主密钥和数据库密码，丢了就打不开以前的数据。
-
-不要删除整个 `out/` 目录，网页版没做完的任务和未推送的代码在里面。
 
 ### 备份
 
-先按 `Ctrl+C` 停止网页版，再运行：
+网页版运行时执行：
 
 ```bash
-mkdir -p ~/crewdev-backup && docker start crewdev-dev-pg && sleep 3 && docker exec crewdev-dev-pg pg_dump -U postgres -Fc postgres > ~/crewdev-backup/database.dump && tar -czf ~/crewdev-backup/files.tar.gz --ignore-failed-read .env.cloud .env.cloud.pem out/cloud-data
+mkdir -p backup && chmod 700 backup && docker compose exec -T db pg_dump -U crewdev -Fc crewdev > backup/database.dump && docker compose cp app:/data backup/ && cp .env backup/env
 ```
 
-备份里有密钥，请放在安全的地方。如果当初是手工创建的 GitHub App，私钥 `.pem` 文件不在里面，要另外保存。恢复流程还没有演练过，计划在内测准备阶段完成。
+备份里有密钥，请转移到别的机器上妥善保存。
+
+### 恢复
+
+在一台全新的机器上下载代码，把 `backup` 目录放进项目目录，然后：
+
+```bash
+cp backup/env .env && docker compose build && docker compose create && docker compose cp backup/data/. app:/data/ && docker compose up -d --wait db && docker compose exec -T db psql -U crewdev -qc 'create role crewdev_user nologin' && docker compose exec -T db pg_restore -U crewdev -d crewdev --exit-on-error < backup/database.dump && docker compose up -d
+```
 
 ## 升级
 
-停止后运行：
-
 ```bash
-git pull && corepack pnpm install && node scripts/cloud-dev.mjs
+git pull && docker compose up -d --build
 ```
 
-数据库结构会自动更新。升级前建议先备份。
+数据库结构会自动更新。升级前先备份。也要对照新的 `.env.example`，看看有没有新增的参数；缺少参数时 compose 会给出提示。
+
+如果 `APP_USER` 从 `0:0` 改成了 `1000:1000`，先修正旧数据的所有者：`docker compose run --rm --no-deps --user 0:0 app chown -R 1000:1000 /data`。
 
 ## 卸载
 
-下面的命令会**永久删除**网页版的全部任务和配置，已经推送到 GitHub 的内容不受影响。先停止网页版，再在项目目录里运行：
+下面的命令会**永久删除**网页版的全部任务和密钥，已经推送到 GitHub 的内容不受影响：
 
 ```bash
-docker ps -aq --filter label=crew.namespace=crewdev-dev | xargs -r docker rm -f; docker network ls -q --filter label=crew.namespace=crewdev-dev | xargs -r docker network rm; docker rm -f crewdev-dev-pg; docker volume rm crewdev-dev-pg; docker image rm crewdev-sandbox:dev; rm -rf .env.cloud .env.cloud.pem out/cloud-data
+docker compose down -v --rmi local; docker ps -aq --filter label=crew.namespace=crewdev | xargs -r docker rm -f; docker network ls -q --filter label=crew.namespace=crewdev | xargs -r docker network rm; rm -f .env
 ```
+
+改过 `SANDBOX_NAMESPACE` 的，把命令里的 `crew.namespace=crewdev` 换成对应的名字。
 
 然后在 GitHub 的 Settings → Developer settings → GitHub Apps 里删除创建的 App。安装过命令行的，再运行 `npm unlink -g crewdev`。
 
@@ -115,19 +193,20 @@ docker ps -aq --filter label=crew.namespace=crewdev-dev | xargs -r docker rm -f;
 
 | 现象 | 处理 |
 |---|---|
-| Docker 没有运行，或者没有权限 | 启动 Docker。Linux 上把自己加入 `docker` 用户组后重新登录，或使用 rootless Docker |
-| 端口 8787 已被占用 | 停掉占用它的程序。第一次运行前也可以换端口，例如 `PORT=9000 node scripts/cloud-dev.mjs`，之后每次都要用同一个端口，因为 GitHub App 里记录了它 |
-| 登录后提示“没有开放注册” | 只有 App 的所有者能登录。确认浏览器里登录的是同一个 GitHub 账号 |
-| 登录时提示已过期 | 地址要用 `127.0.0.1`，不要用 `localhost`，然后重新点登录 |
+| 提示 `variable is not set` | 还没有 `.env`，或者它缺少新增的参数。对照 `.env.example` 补上 |
+| 任务停下来，提示连接 Docker 失败 | `SANDBOX_DOCKER_SOCKET` 的位置不对，见[上面的说明](#所有环境共用一份配置) |
+| 打开网页显示“还没有完成设置” | 用 `docker compose logs app` 查看完整的网址，它包含一个代码。每次重启都会变 |
+| 端口 8787 已被占用 | 同时修改 `.env` 里的 `APP_PORT` 和 `PUBLIC_URL`。要在创建 GitHub App 之前改，因为 App 里记录了地址 |
+| 登录后提示“没有开放注册” | 不在允许的名单里。默认只有 App 的所有者能登录，见 `ALLOWED_LOGINS` |
+| 登录时提示已过期 | 浏览器地址要和 `PUBLIC_URL` 完全一致，默认是 `127.0.0.1`，不要用 `localhost` |
 | 看不到仓库 | 见上面的“增加或更换仓库” |
 | 任务提示仓库“还没有任何提交” | 先在 GitHub 上给仓库添加一个文件，例如 README |
 | 任务停下来，提示模型接口出错 | 检查密钥和余额，处理好后点“继续任务” |
-| 提示找不到配置文件，但数据库还在 | 把 `.env.cloud` 放回项目目录。不需要旧数据时，按提示删除数据库后重新开始 |
-| 安装依赖时出现 `Packages awaiting approval` | 只是提示，不用处理 |
+| 改了 `DB_PASSWORD` 后连不上数据库 | 密码只在第一次启动时生效。改回原来的，或在数据库里同时修改 |
 
 ## 手工创建 GitHub App
 
-一般用不到。自动创建失败，或者想用已有的 App 时：
+一般用不到。自动创建失败，或者想用已有的 App 时使用。下面是开发环境的地址，其他环境换成自己的 `PUBLIC_URL`：
 
 1. 在 GitHub 的 Settings → Developer settings → GitHub Apps 点 **New GitHub App**，这样填：
 
@@ -141,12 +220,6 @@ docker ps -aq --filter label=crew.namespace=crewdev-dev | xargs -r docker rm -f;
    | Repository permissions | Contents：Read and write；Pull requests：Read and write；Metadata：Read-only |
    | Where can this GitHub App be installed? | Only on this account |
 
-2. 生成 Client secret 和 Private key（会下载一个 `.pem` 文件，请放在固定的位置）。
-3. 运行 `node scripts/cloud-dev.mjs --manual`，按提示填写。
-4. 在 App 页面点 **Install App**，选择仓库。
-
-## 部署给多人使用
-
-**目前还不支持。**一条命令启动的网页版只监听本机，沙箱也没有强制限制内存和 CPU，不能直接开放给别人。
-
-计划中的内测环境需要两台服务器（后台和沙箱分开）、HTTPS、gVisor 加固的沙箱、邀请码、用量限制，以及备份演练，并在开放前请专业人员做独立的安全检查。设计见[云端版技术决策](cloud-decisions.md)，后台支持的全部配置项见 [`src/server/config.ts`](../src/server/config.ts)。
+2. 生成 Client secret 和 Private key（会下载一个 `.pem` 文件）。
+3. 在 `.env` 里填写 GitHub App 的五个参数，私钥用 `base64 -w0 文件.pem` 转换。只要填了 `GITHUB_APP_ID`，就不会再出现一键创建的页面。
+4. 在 App 页面点 **Install App**，选择仓库，再运行 `docker compose up -d`。

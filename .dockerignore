@@ -1,0 +1,9 @@
+# 只放进编译需要的内容。密钥、本机数据和 Git 历史绝不能进入镜像
+*
+!package.json
+!pnpm-lock.yaml
+!tsconfig.json
+!tsconfig.build.json
+!src
+!web
+!examples/1-slugify/repo

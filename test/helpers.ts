@@ -6,6 +6,7 @@ import { MastraLanguageModelV2Mock } from '@mastra/core/test-utils/llm-mock';
 import { onTestFinished } from 'vitest';
 import type { Role } from '../src/engine/config/config.js';
 import { Engine, type ApprovalAnswer, type ApprovalRequest, type EngineEvent, type TaskMode, type TaskOutcome } from '../src/engine/index.js';
+import type { WorkspaceBackend } from '../src/engine/workspace-backend.js';
 import { createDemoModel, toolCallStream } from '../src/engine/models/demo-model.js';
 
 export function git(cwd: string, ...args: string[]): string {
@@ -28,13 +29,14 @@ type Reply = { tool: string; input: unknown };
 /** 某个角色每次被调用时的回答。用完后回到默认的模拟模型。 */
 export type Script = Partial<Record<Role, Reply[]>>;
 
-export async function openEngine(at: { repo: string; homeDir: string }, script: Script = {}) {
+export async function openEngine(at: { repo: string; homeDir: string }, script: Script = {}, backend?: WorkspaceBackend) {
   /** 每次模型调用：角色和它看到的全部输入。 */
   const calls: { role: Role; seen: string }[] = [];
   const queues = structuredClone(script);
   const engine = await Engine.open({
     cwd: at.repo,
     homeDir: at.homeDir,
+    ...(backend ? { backend } : {}),
     resolveModel: role => {
       const fallback = createDemoModel(role, 0);
       return new MastraLanguageModelV2Mock({

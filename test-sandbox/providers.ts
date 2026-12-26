@@ -1,0 +1,30 @@
+import { DockerProvider } from '../src/sandbox/docker.js';
+import { E2BProvider } from '../src/sandbox/e2b.js';
+import { SandboxGoneError, type SandboxProvider } from '../src/sandbox/types.js';
+
+/** 本机的 Docker 没有 cgroup，资源限制不生效，只能用于开发。 */
+export const docker = new DockerProvider({ image: 'crewdev-sandbox:dev', namespace: 'crewdev-test', memoryMb: 1024, cpus: 1, pids: 256, allowUnenforcedLimits: true });
+
+const apiKey = process.env['E2B_API_KEY'];
+
+/** SANDBOX_PROVIDER=docker | e2b | all，默认只测不花钱的 Docker。 */
+export function providersUnderTest(): [string, SandboxProvider][] {
+  const wanted = process.env['SANDBOX_PROVIDER'] ?? 'docker';
+  const list: [string, SandboxProvider][] = [];
+  if (wanted !== 'e2b') list.push(['docker', docker]);
+  if (wanted !== 'docker') {
+    if (!apiKey) throw new Error('测试 E2B 需要环境变量 E2B_API_KEY');
+    list.push(['e2b', new E2BProvider({ apiKey, template: 'crewdev-sandbox-dev', namespace: 'crewdev-test' })]);
+  }
+  return list;
+}
+
+/** 销毁带有这些标签的沙箱。服务商的列表可能有延迟，仍会列出已经销毁的，所以要容忍找不到。 */
+export async function destroyAll(provider: SandboxProvider, labels: Record<string, string>): Promise<void> {
+  for (const { id } of await provider.list(labels)) {
+    const sandbox = await provider.attach(id).catch((error: unknown) => {
+      if (!(error instanceof SandboxGoneError)) throw error;
+    });
+    await sandbox?.destroy();
+  }
+}

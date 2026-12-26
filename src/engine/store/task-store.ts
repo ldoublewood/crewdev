@@ -44,6 +44,13 @@ export interface WorktreeRecord {
   commonDir: string;
 }
 
+/** 任务使用的云端沙箱。ready 表示代码已经完整上传。 */
+export interface SandboxRecord {
+  id: string;
+  provider: 'docker' | 'e2b';
+  ready: boolean;
+}
+
 /** 已完成的开发任务。commit 为空表示确认过不需要改动。 */
 export interface CompletedTask {
   taskId: string;
@@ -210,6 +217,18 @@ export class TaskStore {
 
   writeWorktree(record: WorktreeRecord): void {
     this.writeJson('worktree.json', record);
+  }
+
+  readSandbox(): SandboxRecord | undefined {
+    return this.readOptional<SandboxRecord>('sandbox.json');
+  }
+
+  writeSandbox(record: SandboxRecord): void {
+    this.writeJson('sandbox.json', record);
+  }
+
+  clearSandbox(): void {
+    rmSync(join(this.dir, 'sandbox.json'), { force: true });
   }
 
   readCompletedTasks(): CompletedTask[] {

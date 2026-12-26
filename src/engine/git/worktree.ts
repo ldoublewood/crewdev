@@ -3,7 +3,7 @@ import { join, resolve } from 'node:path';
 import { PRODUCT } from '../../product.js';
 import { CrewError } from '../errors.js';
 import type { TaskStore, WorktreeRecord } from '../store/task-store.js';
-import { git } from './repository.js';
+import { emptyCommit, git } from './repository.js';
 import { commitMessage, NEVER_COMMIT, TaskRepository } from './task-repository.js';
 
 const EXCLUDES = NEVER_COMMIT.map(name => `:(exclude,glob)**/${name}/**`);
@@ -131,11 +131,4 @@ async function tryGit(cwd: string, args: string[], env?: NodeJS.ProcessEnv): Pro
   } catch {
     return undefined;
   }
-}
-
-/** 空仓库没有可以作为起点的提交，建一个空的，只挂在任务分支上，主分支保持原样。 */
-async function emptyCommit(repoRoot: string): Promise<string> {
-  const tree = (await git(repoRoot, ['hash-object', '-t', 'tree', '-w', '/dev/null'])).trim();
-  const who = ['-c', `user.name=${PRODUCT.name}`, '-c', `user.email=${PRODUCT.name}@localhost`];
-  return (await git(repoRoot, [...who, 'commit-tree', tree, '-m', 'Empty starting point'])).trim();
 }

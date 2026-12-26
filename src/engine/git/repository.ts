@@ -42,3 +42,10 @@ export function describeFiles(files: string[]): string {
   const rest = files.length - MAX_LISTED_FILES;
   return files.slice(0, MAX_LISTED_FILES).join('\n') + (rest > 0 ? `\n……另有 ${rest} 个文件` : '');
 }
+
+/** 空仓库没有可以作为起点的提交，建一个空的，只挂在任务分支上，主分支保持原样。 */
+export async function emptyCommit(repoRoot: string): Promise<string> {
+  const tree = (await git(repoRoot, ['hash-object', '-t', 'tree', '-w', '/dev/null'])).trim();
+  const who = ['-c', `user.name=${PRODUCT.name}`, '-c', `user.email=${PRODUCT.name}@localhost`];
+  return (await git(repoRoot, [...who, 'commit-tree', tree, '-m', 'Empty starting point'])).trim();
+}

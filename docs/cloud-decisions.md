@@ -40,13 +40,12 @@
 | `e2b` | 2.68.0 | MIT | E2B 官方 SDK |
 | `@mastra/e2b` | 0.20.0 | Apache-2.0 | 评估过，见下 |
 | `@mastra/docker` | 0.14.3 | Apache-2.0 | 评估过，不采用 |
-| `dockerode` | 5.0.1 | Apache-2.0 | 直接控制 Docker |
 | `pg-boss` | 12.43.0 | MIT | 任务队列，建立在 PostgreSQL 上 |
 | `hono` | 5.0.6 | MIT | 后台接口 |
 | `drizzle-orm` | 0.45.4 | Apache-2.0 | 数据库访问 |
 | `@octokit/app` | 16.1.5 | MIT | GitHub App |
 
-**两个 Mastra 沙箱插件都不直接使用**，自己写很薄的一层，直接调用官方 SDK：
+**两个 Mastra 沙箱插件都不直接使用**，自己写很薄的一层，直接调用 E2B 官方 SDK 和 `docker` 命令：
 
 - `@mastra/docker` 没有指定容器运行时的选项（检查了类型定义和代码），无法为每个容器指定 gVisor，还会多引入一批依赖。
 - `@mastra/e2b` 可用，而且默认超时暂停。但它在找不到原沙箱时默认会悄悄新建一个（`reattach: 'best-effort'`），对我们意味着丢失改动而不报错。我们还需要控制联网规则和暂停方式，直接用 SDK 更清楚。
@@ -313,3 +312,52 @@ Docker 和 E2B 各实现一份，用**同一套**接口测试检查，包括断�
 - gVisor：[rootless 限制](https://gvisor.dev/docs/user_guide/rootless/)、[Docker 安装](https://gvisor.dev/docs/user_guide/docker)
 - GitHub：[选择 App 权限](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/choosing-permissions-for-a-github-app)、[安装令牌](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-an-installation-access-token-for-a-github-app)
 - 服务器价格（第三方）：[aihostinglab](https://aihostinglab.com/providers/hetzner/price-increase-2026/)、[trackvps](https://trackvps.com/hetzner-cloud-pricing)
+
+## 11. 里程碑 2：实现与实测（2026-12-25）
+
+### 结构
+
+- `src/engine/workspace-backend.ts`：任务在哪里进行的接口。`LocalBackend` 是原来的本机方式，`SandboxBackend` 是云端沙箱，引擎的流程不区分两者。
+- `src/engine/git/task-repository.ts`：任务分支的公共部分。本机用 worktree，云端用 `SandboxRepository`。
+- `src/sandbox/`：沙箱接口、Docker 和 E2B 两种实现、联网代理。
+- `sandbox/Dockerfile`：两种沙箱共用的环境定义，E2B 模板也由它构建。
+
+### 与方案不同的地方
+
+- **直接调用 `docker` 命令**，没有用 `dockerode`：可以指定 gVisor 运行时，也能用 `DOCKER_HOST` 连接另一台服务器，并少一个依赖。
+- 拆包、数据库存储和角色进度保存在里程碑 3 做，见第 9 节。
+
+### 可信仓库的做法
+
+每次需要比较改动时，在沙箱里用全新的临时 Git 目录列出文件和内容编号，后台与可信提交比较，只取回变化的文件，并作为数据写进可信仓库。后台从不检出文件。限制：单个文件 10 MB，总共 50 MB，最多 5,000 个改动文件，路径不能含 `..` 或 `.git`。
+
+测试覆盖：篡改 `.git`、放置钩子和过滤器、指向 `/etc/passwd` 的符号链接、测试员偷改代码后让检查通过、沙箱中途消失、后台重启。
+
+### 实测发现并修复的安全和可靠性问题
+
+| 问题 | 处理 |
+|---|---|
+| **E2B 把 root 设为空密码**，普通用户用 `su` 就能提权，从而解除对元数据地址的屏蔽 | 锁定 root，去掉所有带提权标记的程序；每次创建和恢复后检查，不达标就销毁 |
+| E2B 用 root 代写文件，而 Linux 禁止 root 覆盖 `/tmp` 里属于别人的文件 | 中间文件放在单独的私有目录 |
+| 恢复后的自动暂停时间被算成 60 秒，长任务中途会暂停 | 固定时限，执行命令前自动续期 |
+| 结束容器内进程时把维持容器的进程也结束了 | 由 1 号进程维持运行 |
+| E2B 每次操作都要跨网络，文件接口一次约 1 秒 | 小文件走命令（约 0.3 秒），多个文件合并成一次往返 |
+
+### 耗时
+
+同一个流程（模型由脚本扮演，含安装依赖），在本机 Docker 约 9 秒，在 E2B 约 36 秒。差别主要来自本机到 E2B 的网络往返，一次约 0.3 秒。后台部署在离 E2B 近的机房会明显改善，具体能改善多少没有测。
+
+### 尚未验证
+
+- gVisor 和资源限制（本机条件不具备）。
+- E2B 的列表更新有延迟，销毁后短时间内仍会列出。里程碑 3 的自动清理要容忍这种情况。
+- 上千个文件的大仓库，以及单次运行接近 1 小时的任务。
+- 真实模型在沙箱里完成任务。
+
+### 运行沙箱测试
+
+```bash
+docker build -t crewdev-sandbox:dev sandbox && corepack pnpm test:sandbox
+```
+
+测 E2B 需要先运行 `node sandbox/build-e2b-template.mjs` 构建模板，再加上 `SANDBOX_PROVIDER=e2b`，会使用 E2B 账号的额度。

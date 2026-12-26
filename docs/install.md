@@ -91,7 +91,9 @@ GitHub App 是 GitHub 给第三方程序授权的方式。这个 App 只属于�
 | 后台 | 网页、数据库、密钥 | 2 核 4 GB |
 | 沙箱 | 只运行用户的代码，不放任何密钥 | 4 核 8 GB，安装 Docker 和 [gVisor](https://gvisor.dev/docs/user_guide/install/) |
 
-使用 E2B 时不需要沙箱服务器。
+**目前请使用 E2B，不需要沙箱服务器。**自建沙箱服务器必须使用 gVisor，而现在的代码配合 gVisor 时，安装依赖预计会失败：沙箱靠容器名查找联网代理，但 [gVisor 不支持在 Docker 自建网络里按名字查找](https://gvisor.dev/docs/user_guide/faq/)；在沙箱运行中接入代理网络是否有效也没有验证。要先修改代码并在真实服务器上测试。
+
+使用 E2B 前，先生成一次模板（使用你的 E2B 账号额度）：`corepack pnpm install && E2B_API_KEY=你的密钥 node sandbox/build-e2b-template.mjs`。
 
 ### 步骤
 

@@ -232,7 +232,7 @@ describe('费用', () => {
     for (const role of Object.values(config.roles) as { model: string }[]) role.model = 'x/priced';
     config.pricing = { models: { 'x/priced': { input: 1, output: 10 } } };
     writeFileSync(path, JSON.stringify(config));
-    const first = await engine.start('需求');
+    const first = await engine.start('需求', 'full');
     // 100 个输入 token × 1 + 20 个输出 token × 10，除以一百万
     expect(engine.listTasks()[0]!.cost).toBeCloseTo(0.0003, 8);
     config.roles.architect.model = 'x/unpriced';

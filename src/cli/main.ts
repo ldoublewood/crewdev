@@ -27,10 +27,11 @@ async function main(args: string[]): Promise<number> {
       return 0;
     }
     if (command === 'run') {
-      const lite = rest[0] === '--lite';
-      const words = lite ? rest.slice(1) : rest;
+      // 默认就是精简模式，--lite 仍然可用。
+      const flag = rest[0] === '--full' || rest[0] === '--lite' ? rest[0] : undefined;
+      const words = flag ? rest.slice(1) : rest;
       // 写错的选项不能当成需求发给模型。
-      if (words.length > 0 && !words[0]!.startsWith('--')) return await drive(engine, m, () => engine.start(words.join(' '), lite ? 'lite' : 'full'));
+      if (words.length > 0 && !words[0]!.startsWith('--')) return await drive(engine, m, () => engine.start(words.join(' '), flag === '--full' ? 'full' : 'lite'));
     }
     if (command === 'resume' && rest.length === 1) return await drive(engine, m, () => engine.resume(rest[0]!));
     console.error(m.usage);
@@ -216,7 +217,7 @@ function showStatus(engine: Engine, m: Messages): number {
   if (tasks.length === 0) console.log(m.noTasks);
   for (const task of tasks) {
     console.log(`${task.id}  ${task.cleaned && (task.status === 'waiting' || task.status === 'interrupted') ? m.cleanedUnfinished : m.statuses[task.status]}  ${m.used(task.tokens, formatCost(task.cost, config, m))}  ${stripControls(task.request).slice(0, 60)}`);
-    const details = [task.mode === 'lite' && m.liteMark, task.role && m.progress(m.roles[task.role], task.completedTasks, task.reworks), task.branch, task.cleaned && m.cleanedMark];
+    const details = [m.modes[task.mode], task.role && m.progress(m.roles[task.role], task.completedTasks, task.reworks), task.branch, task.cleaned && m.cleanedMark];
     console.log(`  ${details.filter(Boolean).join('  ')}`);
     if (task.error) console.log(`  ${stripControls(task.error)}`);
   }

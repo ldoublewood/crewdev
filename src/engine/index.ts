@@ -105,7 +105,7 @@ export class Engine {
     return readConfig(this.repoRoot);
   }
 
-  async start(request: string, mode: TaskMode = 'full'): Promise<TaskOutcome> {
+  async start(request: string, mode: TaskMode = 'lite'): Promise<TaskOutcome> {
     if (!request.trim()) throw new CrewError('EMPTY_REQUEST');
     this.checkedConfig(); // 配置有问题时不要留下空任务
     const store = this.tasks.create(request.trim(), mode);

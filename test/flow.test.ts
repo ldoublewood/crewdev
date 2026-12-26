@@ -16,7 +16,7 @@ describe('完整流程', () => {
     engine.init();
     const before = snapshot(at.repo);
 
-    let outcome = await engine.start('加一个功能');
+    let outcome = await engine.start('加一个功能', 'full');
     const id = outcome.taskId;
     expect(promptOf(outcome).kind).toBe('questions');
     outcome = await engine.respond(id, promptOf(outcome).promptId, { action: 'answer', answers: ['兼容旧接口'] });
@@ -44,7 +44,7 @@ describe('完整流程', () => {
       engineer: [writeFile('a.txt', 'a'), submitTask('自夸内容-全部通过')],
     });
     engine.init();
-    let outcome = await engine.start('需求');
+    let outcome = await engine.start('需求', 'full');
     outcome = await engine.respond(outcome.taskId, promptOf(outcome).promptId, approve);
     outcome = await engine.respond(outcome.taskId, promptOf(outcome).promptId, approve);
     expect(outcome.status).toBe('completed');
@@ -58,7 +58,7 @@ describe('人工确认点', () => {
   it('提意见后由原角色重做，并且再次确认', async () => {
     const { engine, calls } = await openEngine(makeRepo(), direct);
     engine.init();
-    const first = await engine.start('需求');
+    const first = await engine.start('需求', 'full');
     const second = await engine.respond(first.taskId, promptOf(first).promptId, { action: 'revise', feedback: '要支持中文' });
     expect(promptOf(second).kind).toBe('confirm-requirements');
     expect(promptOf(second).promptId).not.toBe(promptOf(first).promptId);
@@ -70,7 +70,7 @@ describe('人工确认点', () => {
   it('用户直接修改的文档会交给下一个角色', async () => {
     const { engine, calls } = await openEngine(makeRepo(), direct);
     engine.init();
-    const first = await engine.start('需求');
+    const first = await engine.start('需求', 'full');
     const document = { ...goodRequirements, acceptanceCriteria: [{ id: 'AC-7', description: '用户改过的标准' }] };
     const second = await engine.respond(first.taskId, promptOf(first).promptId, { action: 'approve', document });
     expect(promptOf(second).kind).toBe('confirm-design');
@@ -80,7 +80,7 @@ describe('人工确认点', () => {
   it('改坏的文档被拒绝，之后仍可重新回答', async () => {
     const { engine } = await openEngine(makeRepo(), direct);
     engine.init();
-    const first = await engine.start('需求');
+    const first = await engine.start('需求', 'full');
     const { promptId } = promptOf(first);
     await expect(engine.respond(first.taskId, promptId, { action: 'approve', document: { goal: '' } })).rejects.toMatchObject({ code: 'INVALID_RESPONSE' });
     expect(promptOf(await engine.respond(first.taskId, promptId, approve)).kind).toBe('confirm-design');
@@ -90,7 +90,7 @@ describe('人工确认点', () => {
     const at = makeRepo();
     const { engine, calls } = await openEngine(at, direct);
     engine.init();
-    let outcome = await engine.start('需求');
+    let outcome = await engine.start('需求', 'full');
     if (phase === 'design') outcome = await engine.respond(outcome.taskId, promptOf(outcome).promptId, approve);
     outcome = await engine.respond(outcome.taskId, promptOf(outcome).promptId, { action: 'reject' });
     expect(outcome.status).toBe('rejected');
@@ -109,14 +109,14 @@ describe('交接文档校验', () => {
   it('前两次不合格，第三次合格，可以继续', async () => {
     const { engine, events } = await openEngine(makeRepo(), { productManager: [bad, bad, good] });
     engine.init();
-    expect(promptOf(await engine.start('需求')).kind).toBe('confirm-requirements');
+    expect(promptOf(await engine.start('需求', 'full')).kind).toBe('confirm-requirements');
     expect(events.filter(e => e.type === 'role_retry')).toHaveLength(2);
   });
 
   it('连续三次不合格就停止并报告失败，不会有第四次调用', async () => {
     const { engine, calls } = await openEngine(makeRepo(), { productManager: [bad, bad, bad, good] });
     engine.init();
-    const outcome = await engine.start('需求');
+    const outcome = await engine.start('需求', 'full');
     expect(outcome).toMatchObject({ status: 'failed', error: expect.stringContaining('productManager') });
     expect(calls).toHaveLength(3);
     expect(engine.listTasks()[0]!.status).toBe('failed');
@@ -129,7 +129,7 @@ describe('交接文档校验', () => {
       architect: [{ tool: 'submit_design', input: design }],
     });
     engine.init();
-    const first = await engine.start('需求');
+    const first = await engine.start('需求', 'full');
     const second = await engine.respond(first.taskId, promptOf(first).promptId, approve);
     expect(promptOf(second).kind).toBe('confirm-design');
     expect(events.filter(e => e.type === 'role_retry')).toHaveLength(1);
@@ -141,7 +141,7 @@ describe('交接文档校验', () => {
       productManager: [{ tool: 'ask_user', input: { questions: ['1', '2', '3', '4'] } }, good],
     });
     engine.init();
-    expect(promptOf(await engine.start('需求')).kind).toBe('confirm-requirements');
+    expect(promptOf(await engine.start('需求', 'full')).kind).toBe('confirm-requirements');
     expect(events.filter(e => e.type === 'role_retry')).toHaveLength(1);
   });
 });
@@ -150,16 +150,16 @@ describe('启动前检查', () => {
   it('没有配置、需求为空、模型不认识、缺少密钥都会在创建任务前报错', async () => {
     const at = makeRepo();
     const engine = await Engine.open({ cwd: at.repo, homeDir: at.homeDir });
-    await expect(engine.start('需求')).rejects.toMatchObject({ code: 'CONFIG_MISSING' });
+    await expect(engine.start('需求', 'full')).rejects.toMatchObject({ code: 'CONFIG_MISSING' });
     const path = engine.init();
     expect(() => engine.init()).toThrow(expect.objectContaining({ code: 'CONFIG_EXISTS' }));
-    await expect(engine.start('  ')).rejects.toMatchObject({ code: 'EMPTY_REQUEST' });
+    await expect(engine.start('  ', 'full')).rejects.toMatchObject({ code: 'EMPTY_REQUEST' });
     const { writeFileSync } = await import('node:fs');
     writeFileSync(path, readFileSync(path, 'utf8').replace('demo/scripted', 'nobody/some-model'));
-    await expect(engine.start('需求')).rejects.toMatchObject({ code: 'MODEL_UNSUPPORTED' });
+    await expect(engine.start('需求', 'full')).rejects.toMatchObject({ code: 'MODEL_UNSUPPORTED' });
     vi.stubEnv('DEEPSEEK_API_KEY', '');
     writeFileSync(path, readFileSync(path, 'utf8').replace('nobody/some-model', 'deepseek/deepseek-v4-flash'));
-    await expect(engine.start('需求')).rejects.toMatchObject({ code: 'API_KEY_MISSING', detail: expect.stringContaining('DEEPSEEK_API_KEY') });
+    await expect(engine.start('需求', 'full')).rejects.toMatchObject({ code: 'API_KEY_MISSING', detail: expect.stringContaining('DEEPSEEK_API_KEY') });
     vi.unstubAllEnvs();
     expect(engine.listTasks()).toEqual([]);
   });

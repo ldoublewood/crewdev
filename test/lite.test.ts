@@ -1,6 +1,8 @@
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { text } from 'node:stream/consumers';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { git, goodRequirements, makeRepo, openEngine, promptOf, runCommand, runToEnd, submitTask, writeFile, type Script } from './helpers.js';
 
@@ -25,7 +27,7 @@ async function setup(script: Script = {}) {
 describe('精简模式', () => {
   it('没有架构师和第二个确认点，工程师一次完成，验证后给出同样的结论和报告', async () => {
     const { at, engine, calls } = await setup();
-    const first = await engine.start('需求', 'lite');
+    const first = await engine.start('需求'); // 不指定时就是精简模式
     expect(promptOf(first).kind).toBe('confirm-requirements');
     const outcome = await engine.respond(first.taskId, promptOf(first).promptId, { action: 'approve' });
     expect(outcome).toMatchObject({ status: 'completed', verdict: 'merge', commits: 1 });
@@ -66,7 +68,7 @@ describe('精简模式', () => {
 
   it('旧版本创建的任务没有记录方式，按完整团队继续', async () => {
     const { engine } = await setup();
-    const first = await engine.start('需求');
+    const first = await engine.start('需求', 'full');
     const file = join(engine.listTasks()[0]!.dir, 'task.json');
     const { mode: _mode, ...old } = JSON.parse(readFileSync(file, 'utf8'));
     writeFileSync(file, JSON.stringify(old));
@@ -82,14 +84,23 @@ describe('命令行', () => {
     execFileSync(process.execPath, [join(root, 'node_modules/typescript/bin/tsc'), '-p', 'tsconfig.build.json', '--outDir', dist, '--noCheck'], { cwd: root });
   }, 60_000);
 
-  it('--lite 生效；写错的选项和空需求显示用法，不会创建任务', async () => {
+  it('默认是精简模式，--full 用完整团队；写错的选项和空需求显示用法，不会创建任务', async () => {
     const at = makeRepo();
-    const cli = (...args: string[]) =>
-      spawnSync(process.execPath, [join(dist, 'cli/main.js'), ...args], { cwd: at.repo, encoding: 'utf8', env: { ...process.env, CREWDEV_HOME: at.homeDir }, input: '' });
-    cli('init');
-    for (const args of [['run', '--lit', '需求'], ['run', '--lite'], ['run']]) expect(cli(...args).status, args.join(' ')).toBe(2);
-    expect(cli('status').stdout).toContain('还没有任务');
-    expect(cli('run', '--lite', '加一个功能').status).toBe(3); // 停在提问处，等待交互式终端
-    expect(cli('status').stdout).toContain('精简模式');
+    const cli = async (...args: string[]) => {
+      const env = { ...process.env, CREWDEV_HOME: at.homeDir };
+      const child = spawn(process.execPath, [join(dist, 'cli/main.js'), ...args], { cwd: at.repo, env, stdio: ['ignore', 'pipe', 'ignore'] });
+      const [output, [code]] = await Promise.all([text(child.stdout), once(child, 'exit')]);
+      return { code: code as number, output };
+    };
+    await cli('init');
+    const wrong = await Promise.all([['run', '--ful', '需求'], ['run', '--full'], ['run', '--lite'], ['run']].map(args => cli(...args)));
+    expect(wrong.map(r => r.code)).toEqual([2, 2, 2, 2]);
+    expect((await cli('status')).output).toContain('还没有任务');
+
+    // 停在提问处，等待交互式终端
+    expect(await Promise.all([cli('run', '默认方式'), cli('run', '--full', '完整方式')])).toMatchObject([{ code: 3 }, { code: 3 }]);
+    const lines = (await cli('status')).output.split('\n');
+    expect(lines[lines.findIndex(l => l.includes('默认方式')) + 1]).toContain('精简模式');
+    expect(lines[lines.findIndex(l => l.includes('完整方式')) + 1]).toContain('完整团队');
   });
 });

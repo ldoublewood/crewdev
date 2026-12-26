@@ -12,6 +12,7 @@ import type { GatePhase, UserPrompt } from '../prompts.js';
 const taskSchema = z.object({
   id: z.string(),
   request: z.string(),
+  /** 早期版本没有记录方式，那时只有完整团队。 */
   mode: z.enum(TASK_MODES).default('full'),
   createdAt: z.string(),
   status: z.enum(['running', 'waiting', 'completed', 'rejected', 'failed']),
@@ -108,7 +109,7 @@ export class RepoStore {
     this.tasksDir = join(homeDir, 'repos', `${basename(repoRoot)}-${hash}`, 'tasks');
   }
 
-  create(request: string, mode: TaskMode = 'full'): TaskStore {
+  create(request: string, mode: TaskMode): TaskStore {
     const now = new Date();
     const id = `${now.toISOString().slice(0, 10).replaceAll('-', '')}-${randomBytes(3).toString('hex')}`;
     mkdirSync(join(this.tasksDir, id, 'documents'), { recursive: true, mode: 0o700 });

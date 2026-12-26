@@ -306,7 +306,7 @@ describe('如实报告', () => {
   it('任务没结束时没有报告', async () => {
     const { engine } = await openEngine(makeRepo());
     engine.init();
-    const { taskId } = await engine.start('需求');
+    const { taskId } = await engine.start('需求', 'full');
     expect(() => engine.report(taskId)).toThrow(expect.objectContaining({ code: 'REPORT_NOT_READY' }));
   });
 });

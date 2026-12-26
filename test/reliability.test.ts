@@ -174,7 +174,7 @@ describe('进程被强制结束（真实的 kill -9）', () => {
       const engine = await Engine.open({ cwd: ${JSON.stringify(at.repo)}, homeDir: ${JSON.stringify(at.homeDir)},
         resolveModel: role => new MastraLanguageModelV2Mock({ doStream: async () => toolCallStream(script[role].shift()) }) });
       engine.subscribe(e => { if (e.type === 'command_started' && e.command.includes('sleep')) setTimeout(() => console.log('RUNNING'), 300); });
-      let o = await engine.start('需求');
+      let o = await engine.start('需求', 'full');
       while (o.status === 'waiting') o = await engine.respond(o.taskId, o.prompt.promptId, { action: 'approve' });
       console.log('意外结束', JSON.stringify(o));`;
     const child = spawn(process.execPath, ['--input-type=module', '-e', code], { cwd: root, stdio: ['ignore', 'pipe', 'inherit'] });
@@ -219,7 +219,7 @@ it('配置为英文时，报告和确认原因不含程序写的中文', async (
     tester: [runCommand('cat a.txt'), passing('cmd-002')],
   });
   approver.answer = () => ({ decision: 'deny' });
-  let outcome = await engine.start('request');
+  let outcome = await engine.start('request', 'full');
   while (outcome.status === 'waiting') outcome = await engine.respond(outcome.taskId, outcome.prompt.promptId, { action: 'approve' });
   expect(engine.report(outcome.taskId)).not.toMatch(/[\u4e00-\u9fff]/);
   expect(JSON.stringify(events.filter(e => e.type === 'approval_requested'))).not.toMatch(/[\u4e00-\u9fff]/);

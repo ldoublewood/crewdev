@@ -46,14 +46,15 @@ mkdir -p out/node_modules && ln -sfn out/node_modules node_modules
 ```bash
 node /path/to/crewdev/out/dist/cli/main.js init
 node /path/to/crewdev/out/dist/cli/main.js run "需求描述"
-node /path/to/crewdev/out/dist/cli/main.js run --lite "需求描述"
+node /path/to/crewdev/out/dist/cli/main.js run --full "需求描述"
 node /path/to/crewdev/out/dist/cli/main.js status
 node /path/to/crewdev/out/dist/cli/main.js resume <任务ID>
 node /path/to/crewdev/out/dist/cli/main.js report <任务ID>
 node /path/to/crewdev/out/dist/cli/main.js clean <任务ID>
 ```
 
-- `--lite` 是精简模式，适合小任务：没有架构师和第二个确认点，工程师一次完成，测试员把检查集中写成一个测试文件。证据核对、返工和结论规则与完整团队相同。在 5 个小任务的实测中，费用约为完整团队的四成，15 次结论都正确。小任务建议优先使用。
+- 默认是精简模式：没有架构师和第二个确认点，工程师一次完成，测试员把检查集中写成一个测试文件。证据核对、返工和结论规则与完整团队相同。在 5 个小任务的实测中，费用约为完整团队的四成，15 次结论都正确。
+- `--full` 使用完整团队，增加架构师和方案确认，适合想先看方案的改动。
 - 两个确认点可以选择：同意、提意见让它重做、在编辑器（`$EDITOR`）里直接改、放弃。
 - 按 Ctrl+C 随时退出，之后用 `resume` 继续。进程崩溃、模型接口出错（如余额不足、网络中断）后同样可以继续。
 - `clean` 删除任务的工作目录和依赖缓存，保留分支、提交、日志和报告。分支需要你自己合并或删除。

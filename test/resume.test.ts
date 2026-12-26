@@ -36,7 +36,7 @@ it('停在确认点后，换一个引擎实例能拿到同一个问题并继续'
   const at = makeRepo();
   const first = await openEngine(at, { productManager: [{ tool: 'submit_requirements', input: goodRequirements }] });
   first.engine.init();
-  const waiting = await first.engine.start('需求');
+  const waiting = await first.engine.start('需求', 'full');
 
   const second = await openEngine(at);
   expect(second.engine.listTasks()[0]!.status).toBe('waiting');
@@ -53,7 +53,7 @@ it('第一个角色工作时进程被强杀，可以继续', async () => {
   const at = makeRepo();
   const { engine } = await openEngine(at);
   engine.init();
-  await killWhenStuck(spawnStuck(at, 'productManager', `await engine.start('需求');`));
+  await killWhenStuck(spawnStuck(at, 'productManager', `await engine.start('需求', 'full');`));
   const [task] = engine.listTasks();
   expect(task!.status).toBe('interrupted');
   expect(promptOf(await engine.resume(task!.id)).kind).toBe('questions');
@@ -63,7 +63,7 @@ it('用户同意需求后、架构师工作时进程被强杀，回答不丢失�
   const at = makeRepo();
   const { engine, calls } = await openEngine(at, { productManager: [{ tool: 'submit_requirements', input: goodRequirements }] });
   engine.init();
-  const { taskId, ...waiting } = await engine.start('需求');
+  const { taskId, ...waiting } = await engine.start('需求', 'full');
   const { promptId } = promptOf({ taskId, ...waiting } as never);
   await killWhenStuck(spawnStuck(at, 'architect', `await engine.respond('${taskId}', '${promptId}', { action: 'approve' });`));
   expect(engine.listTasks()[0]!.status).toBe('interrupted');
@@ -75,7 +75,7 @@ it('用户提意见后、重做过程中进程被强杀，意见不丢失也不�
   const at = makeRepo();
   const { engine, calls } = await openEngine(at, { productManager: [{ tool: 'submit_requirements', input: goodRequirements }] });
   engine.init();
-  const waiting = await engine.start('需求');
+  const waiting = await engine.start('需求', 'full');
   const { promptId } = promptOf(waiting);
   await killWhenStuck(spawnStuck(at, 'productManager', `await engine.respond('${waiting.taskId}', '${promptId}', { action: 'revise', feedback: '独特意见' });`));
   expect(promptOf(await engine.resume(waiting.taskId)).kind).toBe('confirm-requirements');
@@ -86,7 +86,7 @@ it('同一个任务不能被两个进程同时推进；持有者退出后锁自�
   const at = makeRepo();
   const { engine } = await openEngine(at);
   engine.init();
-  const child = spawnStuck(at, 'productManager', `await engine.start('需求');`);
+  const child = spawnStuck(at, 'productManager', `await engine.start('需求', 'full');`);
   await once(child.stdout!, 'data');
   const { id, status, dir } = engine.listTasks()[0]!;
   expect(status).toBe('running');

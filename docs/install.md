@@ -144,6 +144,20 @@ GitHub App 是 GitHub 给第三方程序授权的方式。这个 App 只属于�
 2. **把 App 改成公开。**新建的 App 默认只有创建者能安装。在 GitHub 的 App 设置里点 Advanced → Make public，其他人才能安装到自己的仓库。公开只表示别人可以安装，能不能注册仍由下面的设置决定。
 3. **保管好 App 的私钥。**拿到它的人，可以读写所有用户授权给这个 App 的仓库。它保存在数据卷和备份里，这也是沙箱必须放在另一台服务器上的原因之一。
 
+### 更改网站地址
+
+GitHub App 只在创建时记录网站地址，之后修改 `PUBLIC_URL`（包括从 `http` 换成 `https`）不会同步过去。要用创建 App 的账号打开 [App 列表](https://github.com/settings/apps)，进入这个 App，修改这三项并保存：
+
+| 设置项 | 值 |
+|---|---|
+| Homepage URL | `PUBLIC_URL` 的值 |
+| Callback URL | `PUBLIC_URL` 加上 `/auth/callback` |
+| Setup URL | `PUBLIC_URL` 加上 `/auth/login` |
+
+Callback URL 必须完全一致，包括 `http` 或 `https`、端口，末尾不能多出 `/`。改好后从网站首页重新登录，不要刷新报错的页面。登录没有完成时，邀请码不会被消耗，可以继续使用。
+
+向别人求助时，只提供网址和错误提示，**不要用浏览器的“复制为 cURL”**：里面有 GitHub 的登录信息，别人拿到后可以冒用你的账号。
+
 ### 额度
 
 用户不需要提供自己的模型密钥，费用由你的 `PLATFORM_DEEPSEEK_API_KEY` 支付。每个用户的总额度由 `USER_QUOTA_USD` 决定，默认 10 美元，用完为止，不会每月恢复。
@@ -270,6 +284,8 @@ docker compose down -v --rmi local; docker ps -aq --filter label=crew.namespace=
 | 端口 8787 已被占用 | 同时修改 `.env` 里的 `APP_PORT` 和 `PUBLIC_URL`。要在创建 GitHub App 之前改，因为 App 里记录了地址 |
 | 登录后提示需要邀请码 | 新用户要先有[邀请码](#邀请码)。自己登录也这样提示时，检查 `ALLOWED_LOGINS` 有没有漏掉自己 |
 | 登录后提示“不接受新用户” | `REGISTRATION` 是 `closed`，见[谁可以注册](#谁可以注册) |
+| 登录时 GitHub 显示 404 | 多半是 App 还没有公开，只有创建者能授权。用创建 App 的账号打开 [App 列表](https://github.com/settings/apps)，进入这个 App，点 Advanced → Make public。仍然是 404 时，核对网址里的 `client_id` 与 App 设置页的 Client ID 是否一致 |
+| 登录时 GitHub 提示 `The redirect_uri is not associated with this application` | App 里登记的地址和 `PUBLIC_URL` 不一致，见[更改网站地址](#更改网站地址) |
 | 登录时提示已过期 | 浏览器地址要和 `PUBLIC_URL` 完全一致，默认是 `127.0.0.1`，不要用 `localhost` |
 | 看不到仓库 | 见上面的“增加或更换仓库” |
 | 任务提示仓库“还没有任何提交” | 先在 GitHub 上给仓库添加一个文件，例如 README |

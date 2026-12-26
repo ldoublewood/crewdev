@@ -11,7 +11,8 @@ const zh = {
   ${name} status                查看任务列表和进度
   ${name} resume <任务ID>        继续中断的任务
   ${name} report <任务ID>        查看验收报告
-  ${name} clean <任务ID>         清理任务的工作目录，删除前确认`,
+  ${name} clean <任务ID>         清理任务的工作目录，删除前确认
+  ${name} clean --cache         清理这个仓库的依赖下载缓存，删除前确认`,
   configCreated: (path: string) => `已创建配置：${path}`,
   notSandbox: '注意：本工具直接在你的电脑上运行，不是真正的沙箱。请只在你信任的仓库中使用。',
   demoNotice: '正在使用模拟模型：只写示例文件，不实现需求，不联网也不产生费用。要用真实模型，请修改配置里的 roles。',
@@ -97,7 +98,8 @@ const zh = {
   budgetStop: '停止任务，按现有进度生成报告',
   budgetNoTerminal: '已达到预算上限，但当前不是交互式终端，已停下。',
   modelError: (reason: string) => `模型接口出错：${reason}`,
-  cleanPlan: (path: string) => `将删除工作目录和依赖缓存：${path}`,
+  cleanPlan: (path: string) => `将删除工作目录和已安装的依赖：${path}`,
+  cleanCachePlan: (path: string) => `将删除这个仓库共用的下载缓存，下次安装依赖时会重新下载：${path}`,
   cleanKeeps: (branch: string) => `会保留：分支 ${branch}、提交、文档、日志和报告`,
   cleanUnfinished: '这个任务还没有完成，清理后不能再继续。',
   cleanUncommitted: '工作目录里有未提交的改动，会先存成备份。',
@@ -147,7 +149,8 @@ const en: Messages = {
   ${name} status                list tasks and progress
   ${name} resume <task-id>      continue an interrupted task
   ${name} report <task-id>      show the acceptance report
-  ${name} clean <task-id>       remove the task working directory, asks first`,
+  ${name} clean <task-id>       remove the task working directory, asks first
+  ${name} clean --cache         remove this repository's dependency cache, asks first`,
   configCreated: path => `Created ${path}`,
   notSandbox: 'Note: this tool runs directly on your machine and is not a real sandbox. Use it only in repositories you trust.',
   demoNotice: 'Using the scripted demo model: it only writes sample files and costs nothing. Edit "roles" in the configuration to use real models.',
@@ -233,7 +236,8 @@ const en: Messages = {
   budgetStop: 'Stop and report the current progress',
   budgetNoTerminal: 'The budget limit has been reached, but this is not an interactive terminal. Stopped.',
   modelError: reason => `Model API error: ${reason}`,
-  cleanPlan: path => `This removes the working directory and dependency cache: ${path}`,
+  cleanPlan: path => `This removes the working directory and installed dependencies: ${path}`,
+  cleanCachePlan: path => `This removes the download cache shared by this repository; dependencies are downloaded again next time: ${path}`,
   cleanKeeps: branch => `Kept: branch ${branch}, commits, documents, logs and report`,
   cleanUnfinished: 'This task is unfinished and cannot be resumed afterwards.',
   cleanUncommitted: 'Uncommitted changes in the working directory will be backed up first.',

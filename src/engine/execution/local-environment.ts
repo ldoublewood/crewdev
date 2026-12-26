@@ -9,6 +9,8 @@ export interface LocalEnvironmentOptions {
   root: string;
   /** 子进程的 HOME。放在任务数据目录里，既不碰用户的主目录，也能缓存依赖。 */
   home: string;
+  /** 同一仓库的任务共用的下载缓存。隔离环境里只有获准联网的命令能写入。 */
+  cacheDir: string;
   /** 隔离环境里额外可读的路径。 */
   readOnlyPaths: string[];
   /** 任务目录，用来标记和清理本任务的子进程。 */
@@ -30,7 +32,7 @@ export class LocalEnvironment implements ExecutionEnvironment {
 
   static async open(options: LocalEnvironmentOptions): Promise<LocalEnvironment> {
     killLeftovers(options.taskDir);
-    mkdirSync(options.home, { recursive: true, mode: 0o700 });
+    for (const dir of [options.home, options.cacheDir]) mkdirSync(dir, { recursive: true, mode: 0o700 });
     const detected = LocalSandbox.detectIsolation();
     if (options.isolation === 'auto' && detected.available && detected.backend !== 'none') {
       const isolated = await LocalEnvironment.start(options, detected.backend);
@@ -44,9 +46,7 @@ export class LocalEnvironment implements ExecutionEnvironment {
 
   private static async start(options: LocalEnvironmentOptions, isolation: Isolation): Promise<LocalEnvironment> {
     const env: NodeJS.ProcessEnv = { PATH: process.env['PATH'], HOME: options.home, LANG: process.env['LANG'] ?? 'C.UTF-8', CI: '1', [TASK_MARKER]: options.taskDir };
-    // 隔离环境里任务目录和 HOME 是两个挂载点，pnpm 会因此把缓存放进任务目录。明确指定到 HOME。
-    const store = join(options.home, '.pnpm-store');
-    Object.assign(env, { npm_config_store_dir: store, pnpm_config_store_dir: store });
+    Object.assign(env, cacheVariables(options.cacheDir, options.home));
     for (const name of options.envNames) if (process.env[name] !== undefined) env[name] = process.env[name];
     const create = (allowNetwork: boolean) =>
       new LocalSandbox({
@@ -55,8 +55,8 @@ export class LocalEnvironment implements ExecutionEnvironment {
         isolation,
         nativeSandbox: {
           allowNetwork,
-          readOnlyPaths: [...nodeLibraries(), ...options.readOnlyPaths].filter(p => existsSync(p)),
-          readWritePaths: [options.home],
+          readOnlyPaths: [...nodeLibraries(), ...options.readOnlyPaths, ...(allowNetwork ? [] : [options.cacheDir])].filter(p => existsSync(p)),
+          readWritePaths: [options.home, ...(allowNetwork ? [options.cacheDir] : [])],
           denyWritePaths: [join(options.root, '.git')],
         },
       });
@@ -94,4 +94,22 @@ export class LocalEnvironment implements ExecutionEnvironment {
 /** Mastra 只挂载 node 所在的 bin 目录，而 npm 的实际代码在旁边的 lib/node_modules 里。 */
 function nodeLibraries(): string[] {
   return [join(dirname(dirname(process.execPath)), 'lib', 'node_modules')];
+}
+
+/** 让各种包管理器把下载内容放进共用缓存。 */
+function cacheVariables(cacheDir: string, home: string): NodeJS.ProcessEnv {
+  // 必须明确指定：隔离环境里任务目录和 HOME 是两个挂载点，pnpm 默认会因此把缓存放进任务目录。
+  const pnpmStore = join(cacheDir, 'pnpm-store');
+  return {
+    npm_config_cache: join(cacheDir, 'npm'),
+    // 普通命令不能写缓存，所以日志放在任务自己的目录里。
+    npm_config_logs_dir: join(home, '.npm-logs'),
+    npm_config_update_notifier: 'false',
+    npm_config_store_dir: pnpmStore,
+    pnpm_config_store_dir: pnpmStore,
+    COREPACK_HOME: join(cacheDir, 'corepack'),
+    YARN_CACHE_FOLDER: join(cacheDir, 'yarn'),
+    PIP_CACHE_DIR: join(cacheDir, 'pip'),
+    UV_CACHE_DIR: join(cacheDir, 'uv'),
+  };
 }

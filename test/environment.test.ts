@@ -12,7 +12,7 @@ async function open(isolation: 'auto' | 'off', envNames: string[] = []) {
   mkdirSync(root);
   writeFileSync(join(root, '.git'), 'gitdir: 原来的');
   writeFileSync(join(base, 'secret.txt'), 'secret');
-  const env = await LocalEnvironment.open({ root, home: join(base, 'home'), readOnlyPaths: [], taskDir: base, envNames, isolation });
+  const env = await LocalEnvironment.open({ root, home: join(base, 'home'), cacheDir: join(base, 'cache'), readOnlyPaths: [], taskDir: base, envNames, isolation });
   onTestFinished(async () => {
     await env.close();
     rmSync(base, { recursive: true, force: true });
@@ -94,5 +94,11 @@ describe.skipIf(LocalSandbox.detectIsolation().backend !== 'bwrap')('系统隔�
     const interfaces = `console.log(Object.keys(require('os').networkInterfaces()).filter(n => n !== 'lo').length)`;
     expect((await script(interfaces)).stdout.trim()).toBe('0');
     expect((await run('npm --version')).exitCode).toBe(0);
+    // 共用缓存：获准联网的命令能写，普通命令只能读
+    const file = join(base, 'cache', 'x');
+    expect((await run(`echo 原内容 > ${file}`, true)).exitCode).toBe(0);
+    expect(await run(`cat ${file}`)).toMatchObject({ exitCode: 0, stdout: '原内容\n' });
+    expect((await run(`echo 篡改 > ${file}`)).exitCode).not.toBe(0);
+    expect(readFileSync(file, 'utf8')).toBe('原内容\n');
   });
 });

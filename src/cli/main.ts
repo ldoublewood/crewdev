@@ -21,6 +21,7 @@ async function main(args: string[]): Promise<number> {
     }
     m = messagesFor(engine.config().language);
     if (command === 'status' && rest.length === 0) return showStatus(engine, m);
+    if (command === 'clean' && rest.length === 1 && rest[0] === '--cache') return await cleanCache(engine, m);
     if (command === 'clean' && rest.length === 1) return await clean(engine, rest[0]!, m);
     if (command === 'report' && rest.length === 1) {
       process.stdout.write(engine.report(rest[0]!));
@@ -141,6 +142,19 @@ async function clean(engine: Engine, taskId: string, m: Messages): Promise<numbe
   const { backupRef } = await engine.clean(taskId);
   if (backupRef) p.log.info(m.backup(backupRef));
   p.log.success(m.cleaned);
+  return 0;
+}
+
+async function cleanCache(engine: Engine, m: Messages): Promise<number> {
+  p.log.warn(m.cleanCachePlan(engine.cacheDir));
+  if (!process.stdin.isTTY) {
+    p.log.warn(m.needsTerminal);
+    return 3;
+  }
+  if (await askClean(m)) {
+    engine.cleanCache();
+    p.log.success(m.cleaned);
+  } else p.log.info(m.cleanCancelled);
   return 0;
 }
 

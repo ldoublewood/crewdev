@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { existsSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -157,8 +157,20 @@ export class Engine {
     };
   }
 
+  /** 这个仓库的共用下载缓存。 */
+  get cacheDir(): string {
+    return this.tasks.cacheDir;
+  }
+
+  /** 删除共用下载缓存，下次安装依赖时会重新下载。有任务正在运行时拒绝。 */
+  cleanCache(): void {
+    const busy = this.tasks.list().find(store => store.isLocked());
+    if (busy) throw new CrewError('TASK_LOCKED', busy.id);
+    rmSync(this.tasks.cacheDir, { recursive: true, force: true });
+  }
+
   /**
-   * 删除任务的工作目录和依赖缓存。分支、提交、文档、日志和报告都保留，未提交的改动先存成备份。
+   * 删除任务的工作目录和已安装的依赖。分支、提交、文档、日志和报告都保留，未提交的改动先存成备份。
    * 没有完成的任务清理后不能再继续。
    */
   async clean(taskId: string): Promise<{ backupRef?: string }> {
@@ -292,6 +304,7 @@ export class Engine {
         root: worktree.path,
         taskDir: store.dir,
         home: join(store.dir, 'home'),
+        cacheDir: this.tasks.cacheDir,
         // 只读的 git 命令要用到仓库的 .git 目录。
         readOnlyPaths: [worktree.record.commonDir, ...readOnlyPaths],
         envNames,

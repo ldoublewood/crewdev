@@ -1,6 +1,6 @@
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { MastraLanguageModelV2Mock } from '@mastra/core/test-utils/llm-mock';
@@ -143,6 +143,28 @@ describe('清理', () => {
     expect(git(at.repo, 'show', `${branch}:a.txt`)).toBe('good\n');
     expect(engine.report(outcome.taskId)).toContain('验收报告');
     await engine.clean(outcome.taskId); // 重复清理不报错
+  });
+
+  it('清理任务不动共用缓存；单独清理缓存时，有任务在运行就拒绝', async () => {
+    const { engine, approver } = await setup({}, { engineer: [runCommand('rm x')] });
+    mkdirSync(engine.cacheDir, { recursive: true });
+    writeFileSync(join(engine.cacheDir, 'keep'), '1');
+    let refused: unknown;
+    approver.answer = () => {
+      try {
+        engine.cleanCache();
+      } catch (error) {
+        refused = error;
+      }
+      queueMicrotask(() => engine.interrupt());
+      return undefined;
+    };
+    const { taskId } = await runToEnd(engine);
+    expect(refused).toMatchObject({ code: 'TASK_LOCKED' });
+    await engine.clean(taskId);
+    expect(existsSync(join(engine.cacheDir, 'keep'))).toBe(true);
+    engine.cleanCache();
+    expect(existsSync(engine.cacheDir)).toBe(false);
   });
 
   it('未完成的任务：改动先备份，清理后不能继续', async () => {

@@ -116,10 +116,14 @@ const TASK_ID = /^\d{8}-[0-9a-f]{6}$/;
 
 export class RepoStore {
   private readonly tasksDir: string;
+  /** 这个仓库的任务共用的下载缓存。 */
+  readonly cacheDir: string;
 
   constructor(homeDir: string, repoRoot: string) {
     const hash = createHash('sha256').update(repoRoot).digest('hex').slice(0, 12);
-    this.tasksDir = join(homeDir, 'repos', `${basename(repoRoot)}-${hash}`, 'tasks');
+    const repoDir = join(homeDir, 'repos', `${basename(repoRoot)}-${hash}`);
+    this.tasksDir = join(repoDir, 'tasks');
+    this.cacheDir = join(repoDir, 'cache');
   }
 
   create(request: string, mode: TaskMode): TaskStore {

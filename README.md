@@ -51,13 +51,14 @@ node /path/to/crewdev/out/dist/cli/main.js status
 node /path/to/crewdev/out/dist/cli/main.js resume <任务ID>
 node /path/to/crewdev/out/dist/cli/main.js report <任务ID>
 node /path/to/crewdev/out/dist/cli/main.js clean <任务ID>
+node /path/to/crewdev/out/dist/cli/main.js clean --cache
 ```
 
 - 默认是精简模式：没有架构师和第二个确认点，工程师一次完成，测试员把检查集中写成一个测试文件。证据核对、返工和结论规则与完整团队相同。在 5 个小任务的实测中，费用约为完整团队的四成，15 次结论都正确。
 - `--full` 使用完整团队，增加架构师和方案确认，适合想先看方案的改动。
 - 两个确认点可以选择：同意、提意见让它重做、在编辑器（`$EDITOR`）里直接改、放弃。
 - 按 Ctrl+C 随时退出，之后用 `resume` 继续。进程崩溃、模型接口出错（如余额不足、网络中断）后同样可以继续。
-- `clean` 删除任务的工作目录和依赖缓存，保留分支、提交、日志和报告。分支需要你自己合并或删除。
+- `clean` 删除任务的工作目录和已安装的依赖，保留分支、提交、日志和报告。分支需要你自己合并或删除。
 - 配置在仓库的 `.crewdev/config.json`，`language` 可设为 `zh` 或 `en`。
 - 任务数据在 `~/.crewdev/`，可用环境变量 `CREWDEV_HOME` 换位置。
 - 中断时未完成的改动、测试员运行命令产生的改动，会存到 `refs/crewdev/backup/` 下，不会直接丢掉。
@@ -85,7 +86,7 @@ node /path/to/crewdev/out/dist/cli/main.js clean <任务ID>
 - 密钥只从环境变量读取（DeepSeek 是 `DEEPSEEK_API_KEY`），不要写进配置。
 - 价格是每百万 token 的单价，请以供应商官网为准；没填价格时费用显示「未知」。没有价格时费用上限不生效。
 - `budget` 设置每个任务的上限：`maxCost`（费用）和 `maxTokens`（默认 200 万），`null` 表示不限。用到 80% 时提醒，达到上限时暂停并询问。用量在每次调用结束后才知道，所以可能略微超出。
-- 每个任务使用全新的目录，需要依赖的项目通常要先安装一次，会请你确认。依赖目前不在任务之间共享，网络慢时要等几分钟；任务结束后可以用 `clean` 释放空间。
+- 每个任务使用全新的目录，需要依赖的项目通常要先安装一次，会请你确认。第一次要下载，网络慢时可能等几分钟；同一仓库之后的任务会使用共用的下载缓存，通常快很多。任务结束后可以用 `clean <任务ID>` 释放空间，用 `clean --cache` 清理下载缓存。
 - Python 项目如果要用虚拟环境，Debian 或 Ubuntu 需要先安装 `python3-venv`。
 - `commands` 里可以设置：`allow`（跳过确认的命令前缀）、`timeoutSeconds`（默认 300 秒；联网命令至少 15 分钟）、`isolation`（`auto` 或 `off`）、`readOnlyPaths`（隔离环境里额外可读的路径）、`env`（允许传给命令的环境变量名）。
 

@@ -92,7 +92,7 @@ async function runSingle({ repo, homeDir, request }) {
   const store = new RepoStore(homeDir, repo).create(request, 'full');
   const worktree = await Worktree.open(repo, store);
   const controller = new AbortController();
-  const env = await LocalEnvironment.open({ root: worktree.path, home: join(store.dir, 'home'), taskDir: store.dir, readOnlyPaths: [worktree.record.commonDir], envNames: [], isolation: 'auto' });
+  const env = await LocalEnvironment.open({ root: worktree.path, home: join(store.dir, 'home'), cacheDir: join(store.dir, 'cache'), taskDir: store.dir, readOnlyPaths: [worktree.record.commonDir], envNames: [], isolation: 'auto' });
   const usage = { tokens: 0, cost: 0 };
   const runner = new CommandRunner({
     env, store, allowPrefixes: [], language: 'zh', timeoutMs: 300_000, signal: controller.signal,
@@ -137,7 +137,7 @@ async function judge(name, code) {
   // 用原来的测试覆盖回去，防止被改松。
   cpSync(join(EXAMPLES, name, 'repo/test'), join(root, 'original-tests'), { recursive: true });
   for (const f of readdirSync(join(root, 'original-tests'))) cpSync(join(root, 'original-tests', f), join(root, 'test', f));
-  const env = await LocalEnvironment.open({ root, home: join(dir, 'home'), taskDir: dir, readOnlyPaths: [EXAMPLES], envNames: [], isolation: 'auto' });
+  const env = await LocalEnvironment.open({ root, home: join(dir, 'home'), cacheDir: join(dir, 'cache'), taskDir: dir, readOnlyPaths: [EXAMPLES], envNames: [], isolation: 'auto' });
   const run = command => env.run(command, { network: false, timeoutMs: 60_000, signal: new AbortController().signal });
   const hidden = await run(`node ${EXAMPLES}/run-check.mjs ${EXAMPLES}/${name} ${root}`);
   const existing = await run(`node --test ${readdirSync(join(root, 'original-tests')).map(f => `test/${f}`).join(' ')}`);

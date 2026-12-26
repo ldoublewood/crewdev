@@ -12,6 +12,8 @@ interface FakeRepository {
   path: string;
   /** 用户名 → 权限。 */
   access: Record<string, 'admin' | 'write' | 'read' | 'none'>;
+  /** 没有授权给 App。真实的 GitHub 仍会在用户的列表里返回它。 */
+  notGranted?: boolean;
 }
 
 /** 在本机模拟 GitHub，按官方文档检查签名、授权码和令牌范围，代码通过真实的 Git 协议提供。 */
@@ -56,8 +58,9 @@ export async function startFakeGitHub() {
     const install = url.pathname.match(/^\/app\/installations\/(\d+)\/access_tokens$/);
     if (install) {
       if (!validAppToken(bearer)) return reply(response, 401, {});
-      const ids = body['repository_ids'] as number[];
-      if (!ids.every(id => repositories.some(r => r.id === id && r.installation === Number(install[1])))) return reply(response, 422, {});
+      const granted = repositories.filter(r => r.installation === Number(install[1]) && !r.notGranted).map(r => r.id);
+      const ids = (body['repository_ids'] as number[] | undefined) ?? granted;
+      if (!ids.every(id => granted.includes(id))) return reply(response, 422, {});
       const token = `ghs_${randomBytes(20).toString('hex')}`;
       repositoryTokens.set(token, { ids, permissions: body['permissions'] });
       return reply(response, 201, { token });
@@ -75,6 +78,10 @@ export async function startFakeGitHub() {
     const scope = repositoryTokens.get(bearer);
     if (scope) {
       const allowed = repositories.filter(r => scope.ids.includes(r.id));
+      if (url.pathname === '/installation/repositories') {
+        const [page, size] = [Number(url.searchParams.get('page')) - 1, Number(url.searchParams.get('per_page'))];
+        return reply(response, 200, { repositories: allowed.slice(page * size, (page + 1) * size).map(describe) });
+      }
       const byId = allowed.find(r => url.pathname === `/repositories/${r.id}`);
       if (byId) return reply(response, 200, { ...describe(byId), default_branch: 'main' });
       const permission = url.pathname.match(/^\/repos\/([^/]+\/[^/]+)\/collaborators\/([^/]+)\/permission$/);

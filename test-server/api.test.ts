@@ -79,6 +79,14 @@ describe('登录', () => {
     }
   });
 
+  it('只列出授权给 App 的仓库，即使 GitHub 返回了账号下的全部仓库', async () => {
+    const extra = Array.from({ length: 150 }, (_, i) => ({ id: 1000 + i, installation: 11, fullName: `alice/other-${i}`, path: '', access: { alice: 'admin' as const }, notGranted: true }));
+    fake.repositories.push(...extra);
+    const client = await server.logIn('alice');
+    fake.repositories.splice(-extra.length);
+    expect((await client.get('/api/repositories')).body).toMatchObject([{ fullName: 'alice/app' }]);
+  });
+
   it('撤销授权的仓库在下次登录后不能再用', async () => {
     fake.repositories.push({ id: 3, installation: 11, fullName: 'alice/old', path: '', access: { alice: 'admin' } });
     const client = await server.logIn('alice');

@@ -60,7 +60,7 @@ function NewTask({ pricedModels }: { pricedModels: string[] }) {
       </div>
     );
   }
-  const selected = repositories.some(r => r.id === repositoryId) ? repositoryId : repositories[0]!.id;
+  const selected = repositories.some(r => r.id === repositoryId) ? repositoryId : repositories.length === 1 ? repositories[0]!.id : '';
   const priced = pricedModels.includes(model);
   const submit = (event: FormEvent) => {
     event.preventDefault();
@@ -76,7 +76,7 @@ function NewTask({ pricedModels }: { pricedModels: string[] }) {
       <h1><label htmlFor="request">要做什么？</label></h1>
       <textarea id="request" required rows={4} maxLength={20_000} value={request} onChange={e => setRequest(e.target.value)} placeholder="例如：导出 CSV 时，金额列保留两位小数，并补上测试" />
       <div className="inline-form">
-        <label>仓库<select value={selected} onChange={e => setRepositoryId(e.target.value)}>{repositories.map(r => <option key={r.id} value={r.id}>{r.fullName}</option>)}</select></label>
+        <label>仓库<select required value={selected} onChange={e => setRepositoryId(e.target.value)}>{!selected && <option value="">请选择</option>}{repositories.map(r => <option key={r.id} value={r.id}>{r.fullName}</option>)}</select></label>
         <label className="grow">模型（厂商/型号）<input required pattern="[a-z0-9\-]+/[\w.:\-]+" value={model} onChange={e => setModel(e.target.value)} /></label>
         <label>费用上限（美元）<input type="number" min="0.01" step="0.01" disabled={!priced} value={priced ? maxCost : ''} onChange={e => setMaxCost(e.target.value)} placeholder={priced ? '不限' : '无法限制'} /></label>
         <button type="submit" className="primary" disabled={busy}>开始任务</button>

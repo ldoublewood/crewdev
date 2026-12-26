@@ -183,6 +183,13 @@ it('用户已经失去仓库权限：拒绝执行，不创建沙箱', async () =
   expect(await t.sandboxes()).toEqual([]);
 });
 
+it('App 在新建任务后失去了仓库授权：说明原因和处理办法', async () => {
+  const t = await stack.newTask();
+  stack.fake.repositories[0]!.notGranted = true;
+  await stack.worker().run();
+  expect(await t.get()).toMatchObject({ status: 'failed', error: expect.stringContaining('重新选择仓库') });
+});
+
 it('GitHub 令牌只限一个仓库、只读', async () => {
   await stack.newTask();
   await stack.worker().run();

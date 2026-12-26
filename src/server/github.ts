@@ -84,13 +84,19 @@ export class GitHub {
     return userSchema.parse(await this.api('/user', userToken));
   }
 
-  /** 用户能访问、并且安装了本 App 的仓库。 */
+  /**
+   * 用户能访问、并且授权给了本 App 的仓库。
+   * 实测用户接口会返回账号下的全部仓库，包括没有授权给 App 的，所以还要以 App 自己能访问的范围为准。
+   */
   async repositories(userToken: string): Promise<GitHubRepository[]> {
     const installations = await this.pages(userToken, '/user/installations', z.object({ installations: z.array(z.object({ id: z.number() })) }).transform(b => b.installations));
     const lists = await Promise.all(
       installations.map(async ({ id }) => {
-        const found = await this.pages(userToken, `/user/installations/${id}/repositories`, z.object({ repositories: z.array(repositorySchema) }).transform(b => b.repositories));
-        return found.map(r => ({ id: r.id, installationId: id, fullName: r.full_name, private: r.private }));
+        const list = z.object({ repositories: z.array(repositorySchema) }).transform(b => b.repositories);
+        const appToken = await this.installationToken(id, { permissions: { metadata: 'read' } });
+        const [visible, granted] = await Promise.all([this.pages(userToken, `/user/installations/${id}/repositories`, list), this.pages(appToken, '/installation/repositories', list)]);
+        const allowed = new Set(granted.map(r => r.id));
+        return visible.filter(r => allowed.has(r.id)).map(r => ({ id: r.id, installationId: id, fullName: r.full_name, private: r.private }));
       }),
     );
     return lists.flat();
@@ -183,10 +189,14 @@ export class GitHub {
   }
 
   private async repositoryToken(repository: { installationId: number; githubId: number }, permissions: Record<string, 'read' | 'write'>): Promise<string> {
-    const body = await this.api(`/app/installations/${repository.installationId}/access_tokens`, this.appToken(), {
-      method: 'POST',
-      body: JSON.stringify({ repository_ids: [repository.githubId], permissions }),
+    return this.installationToken(repository.installationId, { repository_ids: [repository.githubId], permissions }).catch((error: unknown) => {
+      if (!(error instanceof GitHubError) || (error.status !== 422 && error.status !== 404)) throw error;
+      throw new GitHubError('GitHub App 不能访问这个仓库，或者缺少需要的权限。请在“密钥和仓库”页面重新选择仓库，再点“刷新列表”', error.status);
     });
+  }
+
+  private async installationToken(installationId: number, scope: { repository_ids?: number[]; permissions: Record<string, 'read' | 'write'> }): Promise<string> {
+    const body = await this.api(`/app/installations/${installationId}/access_tokens`, this.appToken(), { method: 'POST', body: JSON.stringify(scope) });
     return z.object({ token: z.string() }).parse(body).token;
   }
 

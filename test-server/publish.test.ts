@@ -87,6 +87,25 @@ it('GitHub 上已有内容不同的同名分支：不覆盖', async () => {
   expect(git(t.repo, 'rev-parse', `crewdev/${t.id}`)).toBe(before);
 });
 
+it('仓库没有主分支：不推送任何分支', async () => {
+  const t = await completed();
+  git(t.repo, 'checkout', '-q', '--detach');
+  git(t.repo, 'branch', '-D', 'main');
+  await t.publish();
+  await t.worker.publishNext();
+  expect((await t.get()).publication).toMatchObject({ status: 'failed', error: expect.stringContaining('还没有主分支') });
+  expect(git(t.repo, 'for-each-ref', 'refs/heads')).toBe('');
+});
+
+it('GitHub 拒绝创建合并请求：显示它给出的原因', async () => {
+  const t = await completed();
+  stack.fake.faults.rejectPulls = true;
+  await t.publish();
+  await t.worker.publishNext();
+  stack.fake.faults.rejectPulls = false;
+  expect((await t.get()).publication).toMatchObject({ status: 'failed', error: expect.stringContaining('No commits between') });
+});
+
 it('用户只剩只读权限：拒绝推送', async () => {
   const t = await completed();
   stack.fake.repositories[0]!.access['alice'] = 'read';

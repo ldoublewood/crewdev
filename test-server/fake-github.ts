@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHash, createVerify, generateKeyPairSync, randomBytes } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -23,7 +23,7 @@ export async function startFakeGitHub() {
   const repositories: FakeRepository[] = [];
   const pulls: { repo: string; number: number; head: string; base: string; title: string; body: string }[] = [];
   /** 让下一次创建合并请求在成功之后断开，模拟结果丢失。 */
-  const faults = { dropNextPull: false };
+  const faults = { dropNextPull: false, rejectPulls: false };
   const codes = new Map<string, { login: string; challenge: string }>();
   const userTokens = new Map<string, string>();
   const repositoryTokens = new Map<string, { ids: number[]; permissions: Record<string, string> }>();
@@ -92,6 +92,10 @@ export async function startFakeGitHub() {
         if (request.method === 'GET') {
           const head = url.searchParams.get('head')!.split(':')[1];
           return reply(response, 200, pulls.filter(p => p.repo === pullPath.fullName && p.head === head).map(show));
+        }
+        // 和真实的 GitHub 一样：目标分支不存在时拒绝。
+        if (spawnSync('git', ['rev-parse', '--verify', '--quiet', `refs/heads/${body['base']}`], { cwd: pullPath.path }).status !== 0 || faults.rejectPulls) {
+          return reply(response, 422, { message: 'Validation Failed', errors: [{ message: 'No commits between main and x' }] });
         }
         const pull = { repo: pullPath.fullName, number: pulls.length + 1, head: body['head'], base: body['base'], title: body['title'], body: body['body'] };
         pulls.push(pull);

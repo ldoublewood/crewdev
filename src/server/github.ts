@@ -114,7 +114,10 @@ export class GitHub {
           const token = await this.repositoryToken(repository, { contents: 'read', metadata: 'read' });
           const { fullName, defaultBranch } = await this.repositoryInfo(repository, token);
           await this.assertAccess(token, fullName, user, ['read', 'write', 'admin']);
-          return await this.fetchBranch(gitDir, fullName, defaultBranch, token);
+          const commit = await this.fetchBranch(gitDir, fullName, defaultBranch, token);
+          // 没有主分支就无法创建合并请求，而且第一个推送的分支会被 GitHub 设为默认分支。趁还没有花费用时停下。
+          if (!commit) throw new GitHubError(`${fullName} 还没有任何提交。请先在 GitHub 上添加一个文件（例如 README），再新建任务`, 409);
+          return commit;
         } catch (error) {
           throw isTemporary(error) ? new CrewError('ENVIRONMENT_ERROR', (error as Error).message) : error;
         }
@@ -135,7 +138,9 @@ export class GitHub {
 
     const { url, env } = this.remote(gitDir, fullName, token);
     const ref = `refs/heads/${branch}`;
-    const existing = (await git(gitDir, ['ls-remote', url, ref], env, TIMEOUT_MS)).split('\t')[0];
+    const remote = new Map((await git(gitDir, ['ls-remote', url, ref, `refs/heads/${defaultBranch}`], env, TIMEOUT_MS)).split('\n').map(line => line.split('\t').reverse() as [string, string]));
+    if (!remote.has(`refs/heads/${defaultBranch}`)) throw new GitHubError(`${fullName} 还没有主分支，无法创建合并请求，所以没有推送`, 409);
+    const existing = remote.get(ref);
     if (existing && existing !== head) throw new GitHubError(`GitHub 上已经有内容不同的分支 ${branch}，没有覆盖它`, 409);
     if (!existing) await git(gitDir, ['push', '--quiet', url, `${head}:${ref}`], env, TRANSFER_TIMEOUT_MS);
 
@@ -228,7 +233,16 @@ function isTemporary(error: unknown): boolean {
   return error instanceof CrewError && error.code === 'GIT_FAILED';
 }
 
-/** 错误信息只含地址和状态码，不含请求头和返回内容，避免带出令牌。 */
+const errorSchema = z.object({ message: z.string(), errors: z.array(z.object({ message: z.string().optional() })).default([]) });
+
+/** GitHub 对拒绝原因的说明。只取说明文字，不带出其他返回内容。 */
+async function explain(response: Response): Promise<string> {
+  const body = errorSchema.safeParse(await response.json().catch(() => undefined));
+  if (!body.success) return '';
+  return `（${[body.data.message, ...body.data.errors.flatMap(e => e.message ?? [])].join('；').slice(0, 300)}）`;
+}
+
+/** 错误信息只含地址、状态码和 GitHub 的说明，不含请求头和其他内容，避免带出令牌。 */
 async function request(url: string, init: RequestInit): Promise<unknown> {
   const { pathname } = new URL(url);
   const response = await fetch(url, {
@@ -239,6 +253,6 @@ async function request(url: string, init: RequestInit): Promise<unknown> {
   }).catch(() => {
     throw new GitHubError(`连接 GitHub 失败：${pathname}`);
   });
-  if (!response.ok) throw new GitHubError(`GitHub 返回 ${response.status}：${pathname}`, response.status);
+  if (!response.ok) throw new GitHubError(`GitHub 返回 ${response.status}：${pathname}${await explain(response)}`, response.status);
   return response.json();
 }

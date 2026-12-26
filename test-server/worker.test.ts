@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { runCommand, submitTask, writeFile } from '../test/helpers.js';
+import { git, runCommand, submitTask, writeFile } from '../test/helpers.js';
 import { docker } from '../test-sandbox/providers.js';
 import { claim, startStack, USER_KEY, type Stack } from './worker-kit.js';
 
@@ -180,6 +180,17 @@ it('用户已经失去仓库权限：拒绝执行，不创建沙箱', async () =
   stack.fake.repositories[0]!.access['alice'] = 'none';
   await stack.worker().run();
   expect(await t.get()).toMatchObject({ status: 'failed', error: expect.stringContaining('没有权限') });
+  expect(await t.sandboxes()).toEqual([]);
+});
+
+it('空仓库：一开始就停下并说明，不调用模型', async () => {
+  const t = await stack.newTask();
+  git(t.repo, 'checkout', '-q', '--orphan', 'empty');
+  git(t.repo, 'branch', '-D', 'main');
+  const { run, calls } = stack.worker();
+  await run();
+  expect(await t.get()).toMatchObject({ status: 'failed', error: expect.stringContaining('还没有任何提交') });
+  expect(calls).toEqual([]);
   expect(await t.sandboxes()).toEqual([]);
 });
 

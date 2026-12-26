@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { EMPTY_COMMIT } from '../../../src/engine/git/empty-commit.js';
 import { api, type Report, type Task } from '../api.js';
 import { useAction, useData, useTask } from '../hooks.js';
 import { PromptPanel } from '../prompt-panel.js';
@@ -64,7 +65,7 @@ function Publish({ task, report }: { task: Task; report: Report }) {
   return (
     <div className="your-turn">
       <h2>推送到 GitHub？</h2>
-      <p>会推送新分支 <code>{report.branch}</code> 并创建合并请求，不会改动主分支，也不会自动合并。验收结果和改动说明会写进合并请求，能访问仓库的人都看得到。</p>
+      <p>会推送新分支 <code>{report.branch}</code> 并创建合并请求，{report.base === EMPTY_COMMIT ? '不会自动合并。仓库在任务开始时是空的，如果现在还没有主分支，会先建立一个（只有一个空提交，不含任何文件）。' : '不会改动主分支，也不会自动合并。'}验收结果和改动说明会写进合并请求，能访问仓库的人都看得到。</p>
       {publication?.status === 'failed' && <ErrorText>上次推送失败：{publication.error}</ErrorText>}
       {report.conclusion.verdict !== 'merge' && <p><strong>报告的结论不是“建议合并”，请先看完上面的问题。</strong></p>}
       <div className="actions">

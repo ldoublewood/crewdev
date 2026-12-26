@@ -97,6 +97,62 @@ it('仓库没有主分支：不推送任何分支', async () => {
   expect(git(t.repo, 'for-each-ref', 'refs/heads')).toBe('');
 });
 
+/** 把仓库变成刚在 GitHub 上新建、没有任何提交的样子。 */
+function makeEmpty(repo: string) {
+  git(repo, 'checkout', '-q', '--orphan', 'unused');
+  git(repo, 'branch', '-D', 'main');
+}
+
+it('空仓库：可以直接开始；同意推送后才建立主分支，同一个仓库的多个任务都能创建合并请求', async () => {
+  const t = await stack.newTask();
+  makeEmpty(t.repo);
+  const first = stack.worker(good);
+  await t.finish(first.run);
+  expect(await t.get()).toMatchObject({ status: 'completed' });
+  // 没有同意之前，GitHub 上的仓库保持原样
+  expect(git(t.repo, 'for-each-ref')).toBe('');
+
+  // 第一个任务推送之前，又在同一个空仓库里完成了另一个任务
+  const [repository] = (await t.alice.get('/api/repositories')).body;
+  const { id } = (await t.alice.post('/api/tasks', { repositoryId: repository.id, request: '另一个', model: 'deepseek/deepseek-v4-flash' })).body;
+  const second = stack.worker(good);
+  const other = { get: async () => (await t.alice.get(`/api/tasks/${id}`)).body };
+  for (await second.run(); (await other.get()).status === 'waiting'; await second.run()) {
+    const [prompt] = (await other.get()).prompts;
+    await t.alice.post(`/api/tasks/${id}/prompts/${prompt.id}/answer`, prompt.kind === 'gate' ? { action: 'approve' } : { decision: 'once' });
+  }
+
+  await t.publish();
+  await first.worker.publishNext();
+  expect((await t.get()).publication).toMatchObject({ status: 'published', number: 1, error: null });
+  expect(branches(t.repo)).toEqual([`crewdev/${t.id}`, 'main']);
+  // 主分支只有一个空提交，全部改动都在合并请求里
+  expect(git(t.repo, 'ls-tree', '-r', 'main')).toBe('');
+  expect(git(t.repo, 'diff', '--name-only', `main...crewdev/${t.id}`)).toBe('a.txt\n');
+
+  // 第一个合并之后，第二个仍然可以推送
+  git(t.repo, 'update-ref', 'refs/heads/main', `crewdev/${t.id}`);
+  const merged = git(t.repo, 'rev-parse', 'main');
+  await t.alice.post(`/api/tasks/${id}/publish`, { head: (await t.alice.get(`/api/tasks/${id}/report.json`)).body.head });
+  await first.worker.publishNext();
+  expect((await other.get()).publication).toMatchObject({ status: 'published', number: 2, error: null });
+  expect(git(t.repo, 'rev-parse', 'main')).toBe(merged);
+});
+
+it('空仓库在任务期间有了别的内容：不推送，并说明原因', async () => {
+  const t = await stack.newTask();
+  const main = git(t.repo, 'rev-parse', 'main').trim();
+  makeEmpty(t.repo);
+  const { run, worker } = stack.worker(good);
+  await t.finish(run);
+  git(t.repo, 'branch', 'main', main);
+  await t.publish();
+  await worker.publishNext();
+  expect((await t.get()).publication).toMatchObject({ status: 'failed', error: expect.stringContaining('任务开始时') });
+  expect(branches(t.repo)).toEqual(['main']);
+  expect(git(t.repo, 'rev-parse', 'main').trim()).toBe(main);
+});
+
 it('GitHub 拒绝创建合并请求：显示它给出的原因', async () => {
   const t = await completed();
   stack.fake.faults.rejectPulls = true;

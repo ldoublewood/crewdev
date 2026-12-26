@@ -144,7 +144,7 @@ examples/  docs/
 ### 4.7 Git
 
 - 提交由程序完成，不交给模型。
-- 空仓库：用 `git commit-tree` 建一个空的起始提交，只挂在任务分支上，主分支保持原样。不用 `git worktree add --orphan`，因为它需要较新的 Git，本机 2.34 没有。
+- 空仓库：用 `git commit-tree` 建一个空的起始提交，只挂在任务分支上，主分支保持原样。它的编号固定（`src/engine/git/empty-commit.ts`），多个任务有共同的起点。不用 `git worktree add --orphan`，因为它需要较新的 Git，本机 2.34 没有。
 - 新的 worktree 里没有 `node_modules` 等依赖，任务开始后通常需要确认一次安装。
 
 ### 4.8 验收报告如何做到可信

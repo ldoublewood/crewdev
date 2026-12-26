@@ -1,6 +1,7 @@
 import { createSign } from 'node:crypto';
 import { z } from 'zod';
 import { CrewError } from '../engine/errors.js';
+import { EMPTY_COMMIT } from '../engine/git/empty-commit.js';
 import { git } from '../engine/git/repository.js';
 import { PRODUCT } from '../product.js';
 import type { CodeSource } from '../sandbox/sandbox-backend.js';
@@ -117,9 +118,11 @@ export class GitHub {
           const { fullName, defaultBranch } = await this.repositoryInfo(repository, token);
           await this.assertAccess(token, fullName, user, ['read', 'write', 'admin']);
           const commit = await this.fetchBranch(gitDir, fullName, defaultBranch, token);
-          // 没有主分支就无法创建合并请求，而且第一个推送的分支会被 GitHub 设为默认分支。趁还没有花费用时停下。
-          if (!commit) throw new GitHubError(`${fullName} 还没有任何提交。请先在 GitHub 上添加一个文件（例如 README），再新建任务`, 409);
-          return commit;
+          if (commit) return commit;
+          // 完全空的仓库可以直接开始，推送时再建立主分支。有其他分支时不知道该以哪个为准，趁还没有花费用时停下。
+          const { url, env } = this.remote(gitDir, fullName, token);
+          if ((await git(gitDir, ['ls-remote', '--heads', url], env, TIMEOUT_MS)).trim()) throw new GitHubError(`${fullName} 的默认分支 ${defaultBranch} 不存在。请在 GitHub 的仓库设置里选择正确的默认分支，再新建任务`, 409);
+          return undefined;
         } catch (error) {
           throw isTemporary(error) ? new CrewError('ENVIRONMENT_ERROR', (error as Error).message) : error;
         }
@@ -129,21 +132,30 @@ export class GitHub {
 
   /**
    * 推送任务分支并创建合并请求。中途失败后可以重复调用：已经推送过或创建过的会直接沿用。
-   * 只新建自己的分支，从不强制推送，也不碰主分支。
+   * 只新建自己的分支，从不强制推送，也不碰主分支。唯一的例外是空仓库：先用空的起始提交建立主分支，否则无法创建合并请求。
    */
-  async publish(repository: { installationId: number; githubId: number }, user: GitHubUser, change: { gitDir: string; branch: string; head: string; title: string; body: string }): Promise<PullRequest> {
-    const { gitDir, branch, head, title, body } = change;
+  async publish(repository: { installationId: number; githubId: number }, user: GitHubUser, change: { gitDir: string; branch: string; base: string; head: string; title: string; body: string }): Promise<PullRequest> {
+    const { gitDir, branch, base, head, title, body } = change;
     const token = await this.repositoryToken(repository, { contents: 'write', metadata: 'read', pull_requests: 'write' });
     const { fullName, defaultBranch } = await this.repositoryInfo(repository, token);
     await this.assertAccess(token, fullName, user, ['write', 'admin']);
     if (!branch.startsWith(`${PRODUCT.branchPrefix}/`) || branch === defaultBranch) throw new GitHubError('不能推送到这个分支', 422);
 
     const { url, env } = this.remote(gitDir, fullName, token);
-    const ref = `refs/heads/${branch}`;
-    const remote = new Map((await git(gitDir, ['ls-remote', url, ref, `refs/heads/${defaultBranch}`], env, TIMEOUT_MS)).split('\n').map(line => line.split('\t').reverse() as [string, string]));
-    if (!remote.has(`refs/heads/${defaultBranch}`)) throw new GitHubError(`${fullName} 还没有主分支，无法创建合并请求，所以没有推送`, 409);
+    const [ref, mainRef] = [`refs/heads/${branch}`, `refs/heads/${defaultBranch}`];
+    const remote = new Map((await git(gitDir, ['ls-remote', url, ref, mainRef], env, TIMEOUT_MS)).split('\n').map(line => line.split('\t').reverse() as [string, string]));
+    const main = remote.get(mainRef);
+    if (!main && base !== EMPTY_COMMIT) throw new GitHubError(`${fullName} 还没有主分支，无法创建合并请求，所以没有推送`, 409);
     const existing = remote.get(ref);
     if (existing && existing !== head) throw new GitHubError(`GitHub 上已经有内容不同的分支 ${branch}，没有覆盖它`, 409);
+    if (base === EMPTY_COMMIT && main && main !== base) {
+      // 主分支可能来自另一个任务，也可能是用户自己上传的。后一种与任务没有共同的起点，GitHub 不接受合并请求。
+      await git(gitDir, ['fetch', '--quiet', '--no-tags', url, mainRef], env, TRANSFER_TIMEOUT_MS);
+      const roots = await git(gitDir, ['rev-list', '--max-parents=0', 'FETCH_HEAD'], { GIT_DIR: gitDir });
+      if (!roots.split('\n').includes(base)) throw new GitHubError(`任务开始时 ${fullName} 是空的，现在已经有了别的内容，无法创建合并请求，所以没有推送。请下载补丁自己应用，或者重新新建任务`, 409);
+    }
+    // 主分支要先推送：GitHub 会把空仓库收到的第一个分支设为默认分支。
+    if (!main) await git(gitDir, ['push', '--quiet', url, `${base}:${mainRef}`], env, TRANSFER_TIMEOUT_MS);
     if (!existing) await git(gitDir, ['push', '--quiet', url, `${head}:${ref}`], env, TRANSFER_TIMEOUT_MS);
 
     const owner = fullName.split('/')[0]!;

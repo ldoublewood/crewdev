@@ -186,13 +186,12 @@ it('用户已经失去仓库权限：拒绝执行，不创建沙箱', async () =
   expect(await t.sandboxes()).toEqual([]);
 });
 
-it('空仓库：一开始就停下并说明，不调用模型', async () => {
+it('默认分支不存在，但有其他分支：一开始就停下并说明，不调用模型', async () => {
   const t = await stack.newTask();
-  git(t.repo, 'checkout', '-q', '--orphan', 'empty');
-  git(t.repo, 'branch', '-D', 'main');
+  git(t.repo, 'branch', '-m', 'main', 'other');
   const { run, calls } = stack.worker();
   await run();
-  expect(await t.get()).toMatchObject({ status: 'failed', error: expect.stringContaining('还没有任何提交') });
+  expect(await t.get()).toMatchObject({ status: 'failed', error: expect.stringContaining('默认分支 main') });
   expect(calls).toEqual([]);
   expect(await t.sandboxes()).toEqual([]);
 });

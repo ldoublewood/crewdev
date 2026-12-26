@@ -212,7 +212,7 @@ export class Worker {
         { installationId: Number(row.installation_id), githubId: Number(row.github_id) },
         { id: Number(row.github_user), login: row.login },
         // 推送报告对应的那个提交，而不是分支当前的位置。
-        { gitDir, branch, head: report.head, ...renderSummary(report, row.title, row.language === 'en' ? 'en' : 'zh') },
+        { gitDir, branch, base: report.base, head: report.head, ...renderSummary(report, row.title, row.language === 'en' ? 'en' : 'zh') },
       );
       result = { status: 'published', ...pull, error: null };
     } catch (error) {

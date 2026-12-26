@@ -288,7 +288,7 @@ docker compose down -v --rmi local; docker ps -aq --filter label=crew.namespace=
 | 登录时 GitHub 提示 `The redirect_uri is not associated with this application` | App 里登记的地址和 `PUBLIC_URL` 不一致，见[更改网站地址](#更改网站地址) |
 | 登录时提示已过期 | 浏览器地址要和 `PUBLIC_URL` 完全一致，默认是 `127.0.0.1`，不要用 `localhost` |
 | 看不到仓库 | 见上面的“增加或更换仓库” |
-| 任务提示仓库“还没有任何提交” | 先在 GitHub 上给仓库添加一个文件，例如 README |
+| 任务提示仓库“还没有任何提交” | 旧版本不支持空仓库，更新后重新新建任务即可。暂时不能更新时，先在 GitHub 上给仓库添加一个文件，例如 README |
 | 任务停下来，提示模型接口出错 | 由管理员检查平台密钥和余额（`docker compose logs app` 里有原因），处理好后用户点“继续任务” |
 | 提示“额度已用完” | 管理员用[下面的命令](#额度)增加，然后用户点“继续任务” |
 | 提示“管理员还没有配置模型” | `.env` 里没有填写 `PLATFORM_DEEPSEEK_API_KEY` |

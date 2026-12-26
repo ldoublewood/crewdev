@@ -2,14 +2,14 @@
 //   CREW_SPEND_MONEY=1 corepack pnpm exec vitest run --config vitest.live.config.ts
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { afterAll, beforeAll, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, expect, it } from 'vitest';
 import { git } from '../test/helpers.js';
 import { userModels } from '../src/server/models.js';
 import { startStack, type Stack } from '../test-server/worker-kit.js';
 
 const MODEL = 'deepseek/deepseek-v4-flash';
 /** 每个任务的费用上限（美元）。达到后停下，不会自动提高。 */
-const MAX_COST = 0.1;
+const MAX_COST = Number(process.env['CREW_LIVE_MAX_USD'] ?? 0.1);
 const key = process.env['DEEPSEEK_API_KEY'];
 let stack: Stack;
 
@@ -84,12 +84,24 @@ it('工程师工作到一半时后台重启：真实模型接着原来的对话�
   await first.fill();
   await first.idle();
   await respond();
+  // 工程师改过文件之后停机。在那之前它可能先请求执行命令，要照常答复。
+  const changed = async () => (await t.events()).some(e => e.type === 'file_changed');
   const second = worker();
-  await second.fill();
-  // 工程师改过文件之后停机
-  await vi.waitFor(async () => expect((await t.events()).some(e => e.type === 'file_changed')).toBe(true), { timeout: 180_000, interval: 200 });
+  for (const deadline = Date.now() + 180_000; !(await changed()); await new Promise(done => setTimeout(done, 200))) {
+    const { status } = await t.get();
+    if (Date.now() > deadline || status === 'completed' || status === 'failed') throw new Error(`没有等到改文件，状态 ${status}`);
+    if (status === 'waiting') await respond();
+    if (status === 'queued' || status === 'waiting') await second.fill();
+  }
   await second.stop();
-  console.log('已重启后台，状态', (await t.get()).status);
+  const before = await t.events();
+  console.log('已停止后台，状态', (await t.get()).status, before.map(e => e.type).join(' '));
+  expect(await t.get()).toMatchObject({ status: 'queued' });
   await drive().finally(summary);
   await check(t);
+  const events = await t.events();
+  console.log('重启之后', events.slice(before.length).map(e => e.type).join(' '));
+  // 没有丢弃半成品重做，也没有重复提交
+  expect(events.some(e => e.type === 'changes_set_aside' && e.reason === 'interrupted')).toBe(false);
+  expect(events.filter(e => e.type === 'step_committed')).toHaveLength(1);
 });

@@ -70,8 +70,8 @@ describe('工程师', () => {
     expect(events.filter(e => e.type === 'role_retry')).toMatchObject([{ reason: expect.stringContaining('没有任何文件改动') }]);
   });
 
-  it('不提交依赖目录，也不运行仓库里的 git 钩子', async () => {
-    const { at, engine } = await setup([writeFile('node_modules/x/index.js', '1'), writeFile('a.txt', 'a'), submitTask()]);
+  it('不提交依赖目录和下载缓存，也不运行仓库里的 git 钩子', async () => {
+    const { at, engine } = await setup([writeFile('node_modules/x/index.js', '1'), writeFile('.pnpm-store/v10/files/00/a', '1'), writeFile('a.txt', 'a'), submitTask()]);
     const marker = join(at.repo, '..', 'hook-ran');
     for (const hook of ['pre-commit', 'post-checkout', 'commit-msg']) {
       const file = join(at.repo, '.git/hooks', hook);
@@ -83,6 +83,15 @@ describe('工程师', () => {
     expect(git(at.repo, 'ls-tree', '-r', '--name-only', branch)).toBe('a.txt\nhello.txt\n');
     expect(existsSync(marker)).toBe(false);
   });
+});
+
+it('一次新增大量文件时提醒工程师；清掉后只提交需要的', async () => {
+  const many = runCommand('mkdir -p cache && seq 1 150 | split -l 1 - cache/f');
+  const { at, engine, events, approver } = await setup([many, writeFile('a.txt', 'a'), submitTask(), runCommand('rm -r cache'), submitTask()]);
+  approver.answer = () => ({ decision: 'once' });
+  const branch = branchOf(await runToEnd(engine));
+  expect(events.filter(e => e.type === 'role_retry')).toMatchObject([{ reason: expect.stringContaining('151 个新文件，位于 a.txt、cache') }]);
+  expect(git(at.repo, 'ls-tree', '-r', '--name-only', branch)).toBe('a.txt\nhello.txt\n');
 });
 
 describe('命令权限', () => {

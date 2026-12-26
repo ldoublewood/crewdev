@@ -96,7 +96,7 @@ async function runSingle({ repo, homeDir, request }) {
   const usage = { tokens: 0, cost: 0 };
   const runner = new CommandRunner({
     env, store, allowPrefixes: [], language: 'zh', timeoutMs: 300_000, signal: controller.signal,
-    currentCommit: () => worktree.head(), requestApproval: async r => approve(r), emit: () => {}, redact: createRedactor(),
+    currentCommit: () => worktree.head(), temporaryFiles: async () => [], requestApproval: async r => approve(r), emit: () => {}, redact: createRedactor(),
   });
   let error;
   try {

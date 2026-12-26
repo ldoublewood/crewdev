@@ -22,6 +22,7 @@ import { checkResponse, type UserPrompt, type UserResponse } from './prompts.js'
 import { buildReport } from './report/build-report.js';
 import { renderMarkdown } from './report/render-markdown.js';
 import type { Verdict, VerdictReason } from './verification/conclusion.js';
+import { isTestFile } from './verification/test-files.js';
 import { RepoStore, type TaskRecord, type TaskStore } from './store/task-store.js';
 import { createCrewWorkflow, WORKFLOW_ID, type Workbench } from './workflow/crew-workflow.js';
 
@@ -304,6 +305,7 @@ export class Engine {
         timeoutMs: timeoutSeconds * 1000,
         signal,
         currentCommit: () => worktree.head(),
+        temporaryFiles: async () => (await worktree.untrackedFiles()).filter(path => !isTestFile(path)),
         requestApproval: request =>
           this.ask<ApprovalAnswer>(signal, approvalId => emit({ type: 'approval_requested', request: { approvalId, ...request } })),
         emit,

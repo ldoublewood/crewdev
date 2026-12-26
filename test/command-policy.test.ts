@@ -26,6 +26,9 @@ describe('允许', () => {
     'mkdir -p a/b && touch a/b/c',
     'cat /work/task/a.txt',
     'timeout 30 npm test',
+    'corepack pnpm test',
+    'corepack yarn run build',
+    '.venv/bin/python -m pytest -q',
     "sed -i '/debug/d' src/a.js",
     'cp a.txt b.txt',
     'npm test; echo "EXIT=$?"',
@@ -41,6 +44,9 @@ describe('需要确认', () => {
     'npm i lodash',
     'npm',
     'pnpm add zod',
+    'corepack pnpm install',
+    'corepack enable',
+    'corepack prepare pnpm@9',
     'npx cowsay hi',
     'npm exec cowsay',
     'pip install requests',
@@ -78,6 +84,7 @@ describe('禁止', () => {
     'FOO=1 sudo ls',
     'env sudo ls',
     'timeout 5 sudo ls',
+    'corepack pnpm test && sudo ls',
     '(sudo ls)',
     'echo $(sudo ls)',
     'su'+'do ls',
@@ -118,6 +125,19 @@ it('确认过的联网命令才放开网络', () => {
   expect(classifyCommand('npm install', ctx).network).toBe(true);
   expect(classifyCommand('rm a.txt', ctx).network).toBe(false);
   expect(classifyCommand('curl x && sudo ls', ctx)).toMatchObject({ decision: 'deny', network: false });
+});
+
+it('已经装在依赖里的命令直接运行，没装的会联网下载所以要确认', () => {
+  const hasLocalBin = (name: string) => name === 'vitest';
+  for (const command of ['npx vitest run', 'pnpm vitest run', 'pnpm exec vitest', 'corepack pnpm vitest run', 'yarn vitest']) {
+    expect(decide(command, { hasLocalBin }), command).toBe('allow');
+    expect(decide(command, { hasLocalBin, isolated: false }), command).toBe('confirm');
+  }
+  for (const command of ['npx cowsay', 'npx --yes vitest', 'npx vitest@latest', 'npx ../vitest', 'pnpm dlx vitest', 'pnpm add vitest', 'npm exec vitest']) {
+    expect(decide(command, { hasLocalBin }), command).not.toBe('allow');
+  }
+  for (const command of ['pnpm test:types', 'yarn lint:fix', 'pnpm build']) expect(decide(command), command).toBe('allow');
+  expect(decide('pnpm vitest && sudo ls', { hasLocalBin })).toBe('deny');
 });
 
 it('没有系统隔离时，内联脚本和本地可执行文件也要确认', () => {

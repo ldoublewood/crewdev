@@ -68,6 +68,8 @@ export interface Workbench {
 const MAX_DIFF_CHARS = 60_000;
 /** 交给工程师的每段失败输出的上限。 */
 const MAX_FAILURE_OUTPUT = 4000;
+/** 一次新增的文件超过这个数量，多半是误把依赖或缓存算了进来。 */
+const MANY_NEW_FILES = 100;
 /** 最多返工次数。 */
 const MAX_REWORK = 3;
 
@@ -209,13 +211,24 @@ export function createCrewWorkflow(ctx: WorkflowContext) {
   });
 
   const noChanges = '没有任何文件改动。如果确实不需要改动，请设置 noChangesNeeded 并说明原因。';
-  const engineerDeliverable = (worktree: Worktree) => ({
+  /** 新文件过多时提醒一次；工程师确认无误后再次提交即可通过。 */
+  const createBulkCheck = (worktree: Worktree) => {
+    let warned = false;
+    return async () => {
+      const files = await worktree.untrackedFiles();
+      if (warned || files.length <= MANY_NEW_FILES) return undefined;
+      warned = true;
+      const folders = [...new Set(files.map(f => f.split('/')[0]))].slice(0, 5).join('、');
+      return `有 ${files.length} 个新文件，位于 ${folders}。如果是依赖、缓存或构建产物，请删除或写进 .gitignore；如果确实需要，请再次提交。`;
+    };
+  };
+  const engineerDeliverable = (worktree: Worktree, tooMany = createBulkCheck(worktree)) => ({
     document: {
       tool: 'submit_task',
       description: '当前工作完成后提交说明',
       schema: taskResultSchema,
       check: async (result: TaskResult) =>
-        result.noChangesNeeded || (await worktree.isDirty()) ? undefined : noChanges,
+        result.noChangesNeeded || (await worktree.isDirty()) ? tooMany() : noChanges,
     },
   });
   const engineerAccess = (env: ExecutionEnvironment, runner: CommandRunner) => ({

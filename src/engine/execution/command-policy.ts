@@ -19,6 +19,8 @@ export interface PolicyContext {
   /** 用户在配置里放行的命令前缀，只能跳过确认，不能解除禁止。 */
   allowPrefixes: string[];
   language?: Language;
+  /** 依赖里是否已经装有这个命令。装了的话 npx 不会再下载。 */
+  hasLocalBin?: (name: string) => boolean;
 }
 
 /**
@@ -109,6 +111,8 @@ const INTERPRETERS = words('node python python3 ruby perl php deno bun');
 const NODE_PACKAGE_MANAGERS = words('npm pnpm yarn bun');
 /** 不会安装或联网的包管理器子命令。 */
 const LOCAL_SCRIPTS = words('test t run run-script start build lint typecheck check format ls list why --version -v');
+/** 惯用的脚本名，包括 test:types、lint:fix 这类带后缀的写法。 */
+const SCRIPT_NAME = /^(test|build|lint|check|type-?check|types|format|fmt|spec|unit|coverage)([:-][\w:.-]+)?$/;
 const READ_ONLY_GIT = words('status diff log show ls-files grep blame rev-parse describe cat-file shortlog merge-base --version');
 const GIT_NETWORK = words('fetch pull clone');
 
@@ -144,10 +148,14 @@ function classifyWords(input: string[], cwd: string | undefined, ctx: PolicyCont
   if (NETWORK.has(name)) return v.network(v.say(`${name} 需要联网`, `${name} needs the network`));
   if (SYSTEM_PACKAGES.has(name)) return v.network(v.say(`${name} 会安装系统软件`, `${name} installs system software`));
   if (DELETES.has(name)) return v.confirm(v.say('会删除文件', 'deletes files'));
+  if (name === 'npx' && ctx.isolated && /^[\w.-]+$/.test(args[0] ?? '') && ctx.hasLocalBin?.(args[0]!)) return;
   if (name === 'npx' || name === 'pnpx' || name === 'bunx' || name === 'uvx') return v.network(v.say(`${name} 可能下载并运行软件包`, `${name} may download and run packages`));
   if (name === 'bun' && (sub === 'test' || /\.[cm]?[jt]sx?$/.test(sub))) return;
   if (NODE_PACKAGE_MANAGERS.has(name)) {
-    if (LOCAL_SCRIPTS.has(sub) || (sub === '' && args.length > 0)) return;
+    if (LOCAL_SCRIPTS.has(sub) || (name !== 'npm' && SCRIPT_NAME.test(sub)) || (sub === '' && args.length > 0)) return;
+    // pnpm 和 yarn 可以直接运行依赖里的命令，例如 pnpm vitest、pnpm exec tsc。
+    const local = args[0] === 'exec' ? args.slice(1) : args;
+    if ((name === 'pnpm' || name === 'yarn') && ctx.isolated && ctx.hasLocalBin?.(local[0] ?? '')) return;
     return v.network(v.say(`${name} ${sub || 'install'} 可能安装依赖或联网`, `${name} ${sub || 'install'} may install dependencies or use the network`));
   }
   if (/^(pip|pip3|poetry|uv|pipenv|conda|gem|bundle|composer|corepack)$/.test(name)) return v.network(v.say(`${name} 可能安装依赖或联网`, `${name} may install dependencies or use the network`));
@@ -183,6 +191,8 @@ function unwrap(list: string[]): string[] {
     if (/^[A-Za-z_]\w*=/.test(first)) rest = rest.slice(1);
     else if (first === 'time' || first === 'nohup' || first === 'command' || first === 'exec') rest = rest.slice(1);
     else if (first === 'env' && !rest[1]?.startsWith('-') && rest.length > 1) rest = rest.slice(1);
+    // corepack 只是启动对应的包管理器，按后面的命令判断；首次使用时下载包管理器本身会随安装依赖一起完成。
+    else if (first === 'corepack' && /^(npm|pnpm|yarn)$/.test(rest[1] ?? '')) rest = rest.slice(1);
     else if (first === 'timeout' && /^\d+[smh]?$/.test(rest[1] ?? '')) rest = rest.slice(2);
     else break;
   }

@@ -313,3 +313,26 @@ examples/  docs/
 - 已复现的缺陷与失败的标准同样处理：退回工程师，修不好则“不建议合并”。没能复现的不返工，结论最多为“需要人工检查”。
 - 命令因为找不到测试员的临时文件而失败时，不算复现，否则会冤枉正确的代码。
 - 风险点仍然不影响结论，只放提醒注意的内容。
+
+## 18. 真实项目的依赖安装演练（2026-12-25）
+
+用 `test-live/dependencies.mjs` 在开源小项目上走完整流程：模型由脚本扮演，不花钱；命令在 bubblewrap 里真实执行。
+
+| 项目 | 安装方式 | 结果 |
+|---|---|---|
+| unjs/defu | `corepack pnpm install --frozen-lockfile`（245 秒） | 类型检查、vitest、程序复核通过 |
+| jshttp/vary | `npm ci`（196 秒） | 构建、vitest、程序复核通过 |
+| un33k/python-slugify | `pip install --user` 安装依赖 | pytest、程序复核通过 |
+| un33k/python-slugify | `pip install -e .` | 失败，错误来自系统自带的 setuptools；没有在隔离之外对照，原因未完全证实 |
+| lukeed/clsx | `npm install` | 安装和构建成功；测试失败，错误来自 `esm` 3.2.25 与 Node 24，未完全证实 |
+
+本机没有 Python 的 `ensurepip`，`python3 -m venv` 不能用，需要用户安装 `python3-venv`。
+
+发现并修复：
+
+- **下载缓存被提交**：任务目录和 HOME 在隔离环境里是两个挂载点，pnpm 因此把缓存放进任务目录，8,660 个文件被提交到任务分支。现在明确指定缓存位置，常见缓存目录一律不提交，一次新增超过 100 个文件时提醒工程师一次。
+- **确认过多**：已经装在依赖里的命令（`npx vitest`、`pnpm vitest`、`pnpm test:types`、`corepack pnpm test`）在有隔离时直接运行，并且不联网。没装的仍要确认。
+- **安装时限**：联网命令至少给 15 分钟，并忽略模型自己定的时限。
+- **临时脚本**：测试员的命令依赖会被还原的文件时，当场提醒。
+
+已知不足：依赖缓存按任务存放，每个新任务都要重新下载，占用几百 MB。

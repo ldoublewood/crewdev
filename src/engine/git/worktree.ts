@@ -6,7 +6,7 @@ import type { TaskStore, WorktreeRecord } from '../store/task-store.js';
 import { git } from './repository.js';
 
 /** 即使仓库没有写 .gitignore，也不应该提交的依赖和缓存目录。 */
-const NEVER_COMMIT = ['node_modules', '__pycache__', '.venv', '.pytest_cache'];
+const NEVER_COMMIT = ['node_modules', '.pnpm-store', '__pycache__', '.venv', 'venv', '.pytest_cache', '.mypy_cache', '.ruff_cache', '.tox'];
 const EXCLUDES = NEVER_COMMIT.map(name => `:(exclude,glob)**/${name}/**`);
 const TRAILER = 'Crew-Task';
 
@@ -106,7 +106,7 @@ export class Worktree {
     return (await this.git(['diff', '--name-only', '--no-renames', '-z', 'HEAD'])).split('\0').filter(Boolean);
   }
 
-  private async untrackedFiles(): Promise<string[]> {
+  async untrackedFiles(): Promise<string[]> {
     return (await this.git(['ls-files', '--others', '--exclude-standard', '-z', '--', '.', ...EXCLUDES])).split('\0').filter(Boolean);
   }
 

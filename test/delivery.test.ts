@@ -117,6 +117,20 @@ describe('测试员新增测试', () => {
     expect(calls.filter(c => c.role === 'tester')[2]!.seen).toContain('没有权限修改这个文件');
   });
 
+  it('命令依赖会被还原的临时脚本时，当场提醒测试员；改用测试文件后可以通过', async () => {
+    const { outcome, calls } = await deliver({
+      tester: [
+        runCommand("mkdir -p verify && echo 'process.exit(0)' > verify/ac1.cjs && node verify/ac1.cjs"),
+        runCommand("mkdir -p test && echo 'process.exit(0)' > test/ac1.cjs && node test/ac1.cjs"),
+        claim('passed', ['cmd-002']),
+      ],
+    });
+    const seen = calls.filter(c => c.role === 'tester').map(c => c.seen);
+    expect(seen[1]).toContain('verify/ac1.cjs 不是测试文件');
+    expect(seen[2]).not.toContain('test/ac1.cjs 不是测试文件');
+    expect(outcome).toMatchObject({ verdict: 'merge' });
+  });
+
   it('运行测试产生的其他文件不会进入分支', async () => {
     const { at, outcome } = await deliver({ tester: [runCommand('grep -q good a.txt && echo 1 > coverage.out'), claim('passed', ['cmd-001'])] });
     expect(git(at.repo, 'ls-tree', '--name-only', (outcome as { branch: string }).branch)).toBe('a.txt\nhello.txt\n');

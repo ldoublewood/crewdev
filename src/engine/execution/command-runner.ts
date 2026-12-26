@@ -1,3 +1,5 @@
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import type { Role } from '../config/config.js';
 import type { ApprovalAnswer, ApprovalRequest } from '../approvals.js';
 import type { EngineEventBody } from '../events.js';
@@ -8,6 +10,8 @@ import type { ExecutionEnvironment } from './environment.js';
 
 const MODEL_OUTPUT_CHARS = 12_000;
 const LOG_OUTPUT_CHARS = 64_000;
+/** 联网的命令通常是安装依赖，网络慢时要给够时间。 */
+const MIN_NETWORK_TIMEOUT_MS = 15 * 60_000;
 
 export interface CommandRunnerOptions {
   env: ExecutionEnvironment;
@@ -19,6 +23,8 @@ export interface CommandRunnerOptions {
   /** 当前提交，记进日志，用来说明命令是针对哪一版代码运行的。 */
   currentCommit: () => Promise<string>;
   requestApproval: (request: Omit<ApprovalRequest, 'approvalId'>) => Promise<ApprovalAnswer>;
+  /** 验证结束后会被还原的新文件。测试员的命令依赖它们时，程序复核一定失败。 */
+  temporaryFiles: () => Promise<string[]>;
   emit: (event: EngineEventBody) => void;
   /** 去掉文本中的密钥。 */
   redact: (text: string) => string;
@@ -58,7 +64,7 @@ export class CommandRunner {
     const { timeoutSeconds, recheckOf } = options;
     const { env, store, signal, emit, redact } = this.options;
     signal.throwIfAborted();
-    const verdict = classifyCommand(command, { root: env.root, isolated: env.isolation !== 'none', allowPrefixes: this.options.allowPrefixes, language: this.options.language });
+    const verdict = classifyCommand(command, { root: env.root, isolated: env.isolation !== 'none', allowPrefixes: this.options.allowPrefixes, language: this.options.language, hasLocalBin: name => existsSync(join(env.root, 'node_modules', '.bin', name)) });
     const base = {
       role,
       command: redact(command),
@@ -84,7 +90,9 @@ export class CommandRunner {
     }
 
     emit({ type: 'command_started', role, command: base.command });
-    const timeoutMs = Math.min(timeoutSeconds ? timeoutSeconds * 1000 : Infinity, this.options.timeoutMs);
+    const limit = verdict.network ? Math.max(this.options.timeoutMs, MIN_NETWORK_TIMEOUT_MS) : this.options.timeoutMs;
+    // 安装依赖时忽略模型自己定的时限，它不了解用户的网速。
+    const timeoutMs = Math.min(timeoutSeconds && !verdict.network ? timeoutSeconds * 1000 : Infinity, limit);
     const result = await env.run(command, { timeoutMs, network: verdict.network, signal });
     // 被 Ctrl+C 打断的命令没有真实的结果，不能当成执行记录。
     signal.throwIfAborted();
@@ -100,12 +108,15 @@ export class CommandRunner {
     });
     emit({ type: 'command_finished', role, commandId: record.id, command: record.command, exitCode: result.exitCode, durationMs: result.durationMs });
     const weak = role === 'tester' && result.exitCode === 0 ? evidenceProblem(command) : undefined;
+    const temporary = role === 'tester' && !recheckOf ? (await this.options.temporaryFiles()).filter(path => command.includes(path)) : [];
     const message = [
       `执行日志编号：${record.id}`,
       `退出码：${result.exitCode}${result.timedOut ? '（超时，已被终止）' : ''}`,
       stdout && `标准输出：\n${shorten(stdout, MODEL_OUTPUT_CHARS)}`,
       stderr && `标准错误：\n${shorten(stderr, MODEL_OUTPUT_CHARS)}`,
       weak && `注意：这条命令不能作为“通过”的证据：${weak}。`,
+      temporary.length > 0 &&
+        `注意：${temporary.join('、')} 不是测试文件，验证后会被还原，程序重新执行时会找不到它，所以依赖它的命令不能作为证据。请把检查放进测试目录或按测试文件命名（如 xxx.test.js、test_xxx.py），再重新执行。`,
     ]
       .filter(Boolean)
       .join('\n');

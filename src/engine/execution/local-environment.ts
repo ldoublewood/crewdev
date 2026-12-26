@@ -44,6 +44,9 @@ export class LocalEnvironment implements ExecutionEnvironment {
 
   private static async start(options: LocalEnvironmentOptions, isolation: Isolation): Promise<LocalEnvironment> {
     const env: NodeJS.ProcessEnv = { PATH: process.env['PATH'], HOME: options.home, LANG: process.env['LANG'] ?? 'C.UTF-8', CI: '1', [TASK_MARKER]: options.taskDir };
+    // 隔离环境里任务目录和 HOME 是两个挂载点，pnpm 会因此把缓存放进任务目录。明确指定到 HOME。
+    const store = join(options.home, '.pnpm-store');
+    Object.assign(env, { npm_config_store_dir: store, pnpm_config_store_dir: store });
     for (const name of options.envNames) if (process.env[name] !== undefined) env[name] = process.env[name];
     const create = (allowNetwork: boolean) =>
       new LocalSandbox({

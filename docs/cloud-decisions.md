@@ -471,7 +471,9 @@ corepack pnpm test:server
 ### 连接真实 GitHub 需要的准备
 
 1. 在 GitHub 的 Settings → Developer settings → GitHub Apps 新建一个 App（免费）。
-2. Callback URL 填 `http://127.0.0.1:8787/auth/callback`；Setup URL 填 `http://127.0.0.1:8787/auth/login`，并勾选 Redirect on update；取消勾选 Webhook 的 Active。
+2. Webhook 取消勾选 Active，URL 留空。不勾选安装时请求用户授权。Callback URL 填 `http://127.0.0.1:8787/auth/callback`；Setup URL 填 `http://127.0.0.1:8787/auth/login`，并勾选 Redirect on update。
 3. Repository permissions：Contents 读写、Pull requests 读写、Metadata 只读。其余都不选。
 4. 生成 Client secret 和 Private key，把 App 安装到一个测试仓库。
-5. 需要的环境变量和说明见 `src/server/config.ts`。先运行 `corepack pnpm build`，再运行 `node out/dist/server/main.js`。
+5. 运行 `node scripts/cloud-dev.mjs`。第一次会询问 App ID、Client ID、私钥位置和 Client secret，保存到只有自己能读的 `.env.cloud`（已被 Git 忽略），然后启动数据库、后台和网页。以后直接运行同一条命令。
+
+`.env.cloud` 里有加密模型密钥用的主密钥，丢失后需要重新填写模型密钥。正式部署时的环境变量见 `src/server/config.ts`。

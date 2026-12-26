@@ -264,4 +264,18 @@ examples/  docs/
 - 5 个任务，难度递增，每个都有隐藏检查。用测试保证：原始代码通不过，参考答案全部通过。
 - “单个 agent”与团队使用相同的模型、工具、权限和隔离，只是没有产品经理、架构师和独立测试员；它的提示同样要求写测试和自测。
 - 是否正确由隐藏检查和原有测试决定，在隔离环境里对代码副本执行，不看任何 agent 的说法。
-- 结果见 `docs/evaluation.md`（运行后生成）。
+- 结果见 [evaluation.md](evaluation.md)。
+
+## 13. 第一版完成标准核对（需求第 12 节）
+
+| 标准 | 状态 | 依据 |
+|---|---|---|
+| 示例仓库里一句话需求走完全流程，产出分支和报告 | 达到 | 真实模型评测中的团队任务，`test/delivery.test.ts` |
+| 用户工作区和主分支没有改动 | 达到 | `test/engineering.test.ts`；`init` 会按用户要求新增 `.crewdev/config.json` |
+| 故意让测试失败时，报告“不建议合并” | 达到 | `test/delivery.test.ts`（返工 3 次仍失败） |
+| 谎称通过但没有执行记录时，标为“未验证” | 达到 | `test/delivery.test.ts`（证据核对） |
+| 强制结束进程后 `resume` 能继续 | 达到 | `test/resume.test.ts`、`test/reliability.test.ts`，使用真实的 `kill -9` |
+| 达到预算上限时暂停 | 达到 | `test/reliability.test.ts`；真实评测中也触发过一次 |
+| 越界写文件和禁止的命令被拦截 | 达到 | `test/environment.test.ts`、`test/command-policy.test.ts`、`test/engineering.test.ts` |
+| 更换任一角色的模型只需改配置 | 达到 | 模型名只从配置读取；真实运行只试过 DeepSeek 一家 |
+| 5 个任务的对比评测 | 完成 | [evaluation.md](evaluation.md)：团队没有更好 |

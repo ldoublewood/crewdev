@@ -107,6 +107,27 @@ it('开发配置只能给本机使用；对外提供服务时，每一项不安�
   expect(() => assertDeploymentIsSafe({ ...development(), ...production, SANDBOX_PROVIDER: 'e2b', DOCKER_HOST: undefined, SANDBOX_RUNTIME: undefined })).not.toThrow();
 });
 
+it('测试环境可以允许不使用 HTTPS：启动时提醒，其余检查不受影响', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'crew-http-'));
+  try {
+    const staging = { ...development(), ...production, DATA_DIR: dir, PUBLIC_URL: 'http://192.168.1.5:8787', GITHUB_APP_ID: '8' };
+    const start = async (env: NodeJS.ProcessEnv) => {
+      const logs: string[] = [];
+      await prepareEnvironment({ ...env }, message => logs.push(message));
+      return logs.join('\n');
+    };
+    // 默认拒绝，并说明可以用哪个参数放开
+    for (const value of ['', 'false']) await expect(start({ ...staging, ALLOW_INSECURE_HTTP: value })).rejects.toThrow('ALLOW_INSECURE_HTTP');
+    expect(await start({ ...staging, ALLOW_INSECURE_HTTP: 'true' })).toContain('没有加密');
+    // 已经使用 HTTPS 或只给本机使用时，不需要提醒
+    for (const url of [production.PUBLIC_URL, 'http://127.0.0.1:8787']) expect(await start({ ...staging, ALLOW_INSECURE_HTTP: 'true', PUBLIC_URL: url })).toBe('');
+    // 只放开 HTTPS 这一项
+    await expect(start({ ...staging, ALLOW_INSECURE_HTTP: 'true', SANDBOX_RUNTIME: '' })).rejects.toThrow('SANDBOX_RUNTIME');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 it('Docker 接口的位置不对时，启动就说明怎么改', () => {
   expect(() => assertDockerIsReachable({ SANDBOX_PROVIDER: 'docker', DOCKER_HOST: `unix://${tmpdir()}` })).toThrow('SANDBOX_DOCKER_SOCKET');
   for (const env of [{ SANDBOX_PROVIDER: 'e2b', DOCKER_HOST: 'unix:///none' }, { SANDBOX_PROVIDER: 'docker', DOCKER_HOST: 'tcp://10.0.0.2:2376' }]) expect(() => assertDockerIsReachable(env)).not.toThrow();

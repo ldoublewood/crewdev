@@ -30,6 +30,7 @@ services:
     environment:
       CREW_MODE: ${CREW_MODE}
       PUBLIC_URL: ${PUBLIC_URL}
+      ALLOW_INSECURE_HTTP: ${ALLOW_INSECURE_HTTP}
       HOST: 0.0.0.0
       PORT: ${APP_PORT}
       DATA_DIR: /data

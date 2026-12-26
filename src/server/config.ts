@@ -22,6 +22,8 @@ const schema = z.object({
   REGISTRATION: z.enum(['closed', 'open']).default('closed'),
   /** 允许登录的 GitHub 用户名，用逗号分隔。 */
   ALLOWED_LOGINS: z.string().default('').transform(v => v.split(',').map(s => s.trim()).filter(Boolean)),
+  /** App 网址 github.com/apps/ 后面的部分。 */
+  GITHUB_APP_SLUG: z.string().regex(/^[a-z0-9-]+$/),
   GITHUB_APP_ID: z.string().min(1),
   GITHUB_CLIENT_ID: z.string().min(1),
   GITHUB_CLIENT_SECRET: z.string().min(1),
@@ -52,6 +54,7 @@ export interface ServerConfig {
   concurrency: number;
   parkAfterMs: number;
   registration: Registration;
+  installUrl: string;
   github: { appId: string; clientId: string; clientSecret: string; privateKey: string };
   provider: SandboxProvider;
   /** 写日志前要去掉的内容。 */
@@ -79,6 +82,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     concurrency: c.WORKER_CONCURRENCY,
     parkAfterMs: c.PARK_AFTER_DAYS * 86_400_000,
     registration,
+    installUrl: `https://github.com/apps/${c.GITHUB_APP_SLUG}/installations/new`,
     github: { appId: c.GITHUB_APP_ID, clientId: c.GITHUB_CLIENT_ID, clientSecret: c.GITHUB_CLIENT_SECRET, privateKey: readFileSync(c.GITHUB_PRIVATE_KEY_FILE, 'utf8') },
     provider,
     secrets,

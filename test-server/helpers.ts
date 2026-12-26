@@ -41,10 +41,10 @@ export async function createDatabase() {
   };
 }
 
-export function createServer(db: Database, fake: FakeGitHub, registration: Registration = { mode: 'closed', allowedLogins: ['alice', 'bob'] }) {
+export function createServer(db: Database, fake: FakeGitHub, { registration = { mode: 'closed', allowedLogins: ['alice', 'bob'] }, publicUrl = ORIGIN, webDir }: { registration?: Registration; publicUrl?: string; webDir?: string } = {}) {
   const github = new GitHub(fake.options);
   const logs: string[] = [];
-  const app = createApp({ db, accounts: new Accounts(db, registration), github, vault, publicUrl: ORIGIN, log: message => logs.push(message) });
+  const app = createApp({ db, accounts: new Accounts(db, registration), github, vault, publicUrl, webDir, installUrl: 'https://github.com/apps/test/installations/new', log: message => logs.push(message) });
 
   /** 走完真实的登录流程，返回一个已登录的客户端。 */
   const logIn = async (login: string) => {

@@ -11,6 +11,10 @@ export const docker = new DockerProvider(dockerOptions);
 
 const apiKey = process.env['E2B_API_KEY'];
 
+const createE2B = (key: string, maxRunMs?: number) => new E2BProvider({ apiKey: key, template: 'crewdev-sandbox-dev', namespace, maxRunMs });
+/** 连续运行上限很短的 E2B，没有选择测试 E2B 时为空。 */
+export const shortLivedE2B = apiKey && ['e2b', 'all'].includes(process.env['SANDBOX_PROVIDER'] ?? '') ? createE2B(apiKey, 45_000) : undefined;
+
 /** SANDBOX_PROVIDER=docker | e2b | all，默认只测不花钱的 Docker。 */
 export function providersUnderTest(): [string, SandboxProvider][] {
   const wanted = process.env['SANDBOX_PROVIDER'] ?? 'docker';
@@ -18,7 +22,7 @@ export function providersUnderTest(): [string, SandboxProvider][] {
   if (wanted !== 'e2b') list.push(['docker', docker]);
   if (wanted !== 'docker') {
     if (!apiKey) throw new Error('测试 E2B 需要环境变量 E2B_API_KEY');
-    list.push(['e2b', new E2BProvider({ apiKey, template: 'crewdev-sandbox-dev', namespace })]);
+    list.push(['e2b', createE2B(apiKey)]);
   }
   return list;
 }

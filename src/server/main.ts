@@ -35,7 +35,7 @@ if (role !== 'worker') {
   const built = join(import.meta.dirname, '..', '..', 'web');
   const webDir = existsSync(join(built, 'index.html')) ? built : undefined;
   if (!webDir) log('没有找到编译好的网页，只提供接口');
-  const app = createApp({ db, accounts: new Accounts(db, config.registration), github, vault, publicUrl: config.publicUrl, webDir, log });
+  const app = createApp({ db, accounts: new Accounts(db, config.registration), github, vault, publicUrl: config.publicUrl, installUrl: config.installUrl, webDir, log });
   const server = serve({ fetch: app.fetch, port: config.port, hostname: config.host }, info => log(`接口已启动：${info.address}:${info.port}`));
   closers.push(() => new Promise(done => server.close(() => done())));
 }

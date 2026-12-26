@@ -12,7 +12,17 @@ const zh = {
   ${name} resume <任务ID>        继续中断的任务
   ${name} report <任务ID>        查看验收报告
   ${name} clean <任务ID>         清理任务的工作目录，删除前确认
-  ${name} clean --cache         清理这个仓库的依赖下载缓存，删除前确认`,
+  ${name} clean --cache         清理这个仓库的依赖下载缓存，删除前确认
+
+云端：
+  ${name} login [服务器地址]     登录云端
+  ${name} logout                退出登录
+  ${name} run "需求描述" --cloud  在云端运行，关掉电脑也会继续
+      --model 供应商/模型        使用的模型，默认用本机配置里工程师的模型
+      --repo 所有者/仓库名       默认使用当前仓库的 origin
+  ${name} watch <任务ID>         实时查看进度
+  ${name} approve <任务ID>       处理待确认事项
+  ${name} cancel <任务ID>        取消任务`,
   configCreated: (path: string) => `已创建配置：${path}`,
   notSandbox: '注意：本工具直接在你的电脑上运行，不是真正的沙箱。请只在你信任的仓库中使用。',
   demoNotice: '正在使用模拟模型：只写示例文件，不实现需求，不联网也不产生费用。要用真实模型，请修改配置里的 roles。',
@@ -115,6 +125,41 @@ const zh = {
   progress: (role: string, tasks: number, reworks: number) => `${role}，已完成 ${tasks} 个开发任务${reworks ? `，返工 ${reworks} 次` : ''}`,
   failed: (reason: string) => `任务失败：${reason}`,
   unexpected: '意外错误',
+  cloud: {
+    serverNeeded: `请写明服务器地址，例如：${name} login https://example.com`,
+    serverUnsafe: '服务器地址必须以 https:// 开头，否则登录信息可能被别人截获（本机地址除外）。',
+    openPage: (url: string, code: string) => `请在浏览器中打开：${url}\n核对网页上的代码是否为：${code}`,
+    waitingLogin: '等待你在网页上同意……',
+    loginExpired: '登录已过期，请重新运行。',
+    loggedIn: (user: string, server: string) => `已登录 ${server}，用户 ${user}。`,
+    loggedOut: '已退出登录。',
+    notLoggedIn: `还没有登录云端，或者登录已过期。请运行 ${name} login`,
+    unreachable: (server: string) => `连不上服务器：${server}`,
+    notFound: '找不到这个任务。',
+    noRepository: `认不出当前仓库在 GitHub 上的地址，请加上 --repo 所有者/仓库名`,
+    notAuthorized: (repo: string, server: string) => `云端没有 ${repo} 的授权。请打开 ${server} 授权这个仓库，然后重新登录网页。`,
+    noModel: '请用 --model 供应商/模型 指定模型。',
+    uncommitted: (n: number) => `你有 ${n} 处未提交的改动，云端看不到它们。`,
+    unpushed: (n: number) => `你有 ${n} 个提交还没有推送，云端看不到它们。`,
+    otherBranch: (current: string, base: string) => `你现在在 ${current} 分支，而云端会从 GitHub 上的默认分支 ${base} 开始。`,
+    continueAnyway: '仍然开始吗？',
+    yes: '开始',
+    no: '先不开始',
+    started: (id: string, url: string) => `云端任务 ${id} 已创建，关掉电脑也会继续。\n网页：${url}`,
+    leaving: (id: string) => `任务仍在云端继续。重新查看：${name} watch ${id}`,
+    needsYou: (id: string) => `任务在等你处理。运行：${name} approve ${id}`,
+    nothingPending: '现在没有需要你处理的事项。',
+    handled: '已提交，任务会继续。',
+    handledElsewhere: '这件事已经在别处处理过了。',
+    retry: (reason: string) => `任务停下来了：${reason}\n处理好之后可以继续。`,
+    retryQuestion: '现在继续吗？',
+    retryYes: '继续',
+    retryNo: '稍后再说',
+    statuses: { queued: '排队中', preparing: '正在准备环境', running: '运行中', waiting: '等待你处理', completed: '已完成', failed: '失败', cancelled: '已取消' } as Record<string, string>,
+    completed: (url: string) => `任务已完成。查看报告、推送代码：${url}`,
+    cancelRequested: '已请求取消，沙箱会随后销毁，已有记录会保留。',
+    alreadyFinished: '任务已经结束。',
+  },
   errors: {
     NOT_A_GIT_REPO: '当前目录不在 Git 仓库里',
     CONFIG_MISSING: `还没有配置，请先运行 ${name} init`,
@@ -151,7 +196,17 @@ const en: Messages = {
   ${name} resume <task-id>      continue an interrupted task
   ${name} report <task-id>      show the acceptance report
   ${name} clean <task-id>       remove the task working directory, asks first
-  ${name} clean --cache         remove this repository's dependency cache, asks first`,
+  ${name} clean --cache         remove this repository's dependency cache, asks first
+
+Cloud:
+  ${name} login [server-url]     log in to the cloud
+  ${name} logout                 log out
+  ${name} run "request" --cloud  run in the cloud, continues when this computer is off
+      --model provider/model    model to use, defaults to the engineer's model in the local configuration
+      --repo owner/name         defaults to the origin of the current repository
+  ${name} watch <task-id>        follow progress
+  ${name} approve <task-id>      handle what is waiting for you
+  ${name} cancel <task-id>       cancel the task`,
   configCreated: path => `Created ${path}`,
   notSandbox: 'Note: this tool runs directly on your machine and is not a real sandbox. Use it only in repositories you trust.',
   demoNotice: 'Using the scripted demo model: it only writes sample files and costs nothing. Edit "roles" in the configuration to use real models.',
@@ -254,6 +309,41 @@ const en: Messages = {
   progress: (role, tasks, reworks) => `${role}, ${tasks} tasks done${reworks ? `, ${reworks} reworks` : ''}`,
   failed: reason => `Task failed: ${reason}`,
   unexpected: 'Unexpected error',
+  cloud: {
+    serverNeeded: `Specify the server, for example: ${name} login https://example.com`,
+    serverUnsafe: 'The server address must start with https:// so that your login cannot be intercepted (except on this machine).',
+    openPage: (url, code) => `Open in your browser: ${url}\nCheck that the page shows this code: ${code}`,
+    waitingLogin: 'Waiting for your approval in the browser…',
+    loginExpired: 'The login has expired, run it again.',
+    loggedIn: (user, server) => `Logged in to ${server} as ${user}.`,
+    loggedOut: 'Logged out.',
+    notLoggedIn: `Not logged in to the cloud, or the login has expired. Run ${name} login`,
+    unreachable: server => `Cannot reach the server: ${server}`,
+    notFound: 'Task not found.',
+    noRepository: 'Cannot tell which GitHub repository this is, add --repo owner/name',
+    notAuthorized: (repo, server) => `The cloud has no access to ${repo}. Open ${server} to authorize it, then log in there again.`,
+    noModel: 'Specify the model with --model provider/model.',
+    uncommitted: n => `You have ${n} uncommitted changes; the cloud cannot see them.`,
+    unpushed: n => `You have ${n} commits that are not pushed; the cloud cannot see them.`,
+    otherBranch: (current, base) => `You are on ${current}, but the cloud starts from ${base}, the default branch on GitHub.`,
+    continueAnyway: 'Start anyway?',
+    yes: 'Start',
+    no: 'Not now',
+    started: (id, url) => `Cloud task ${id} created. It continues when this computer is off.\nWeb page: ${url}`,
+    leaving: id => `The task continues in the cloud. Follow it again: ${name} watch ${id}`,
+    needsYou: id => `The task is waiting for you. Run: ${name} approve ${id}`,
+    nothingPending: 'Nothing is waiting for you.',
+    handled: 'Submitted, the task will continue.',
+    handledElsewhere: 'This was already handled elsewhere.',
+    retry: reason => `The task stopped: ${reason}\nIt can continue once this is resolved.`,
+    retryQuestion: 'Continue now?',
+    retryYes: 'Continue',
+    retryNo: 'Later',
+    statuses: { queued: 'queued', preparing: 'preparing the environment', running: 'running', waiting: 'waiting for you', completed: 'completed', failed: 'failed', cancelled: 'cancelled' },
+    completed: url => `The task is complete. See the report and push the code: ${url}`,
+    cancelRequested: 'Cancellation requested. The sandbox will be destroyed; existing records are kept.',
+    alreadyFinished: 'The task has already ended.',
+  },
   errors: {
     NOT_A_GIT_REPO: 'Not inside a Git repository',
     CONFIG_MISSING: `No configuration yet, run ${name} init first`,

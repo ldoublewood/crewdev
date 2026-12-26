@@ -12,8 +12,8 @@
     "crewdev": "out/dist/cli/main.js"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
-    "typecheck": "tsc --noEmit",
+    "build": "tsc -p tsconfig.build.json && vite build web",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p web",
     "test": "vitest run",
     "test:sandbox": "vitest run --config vitest.sandbox.config.ts",
     "test:server": "vitest run --config vitest.server.config.ts"

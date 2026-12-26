@@ -50,7 +50,7 @@ export async function askUser(prompt: UserPrompt, m: Messages): Promise<UserResp
 }
 
 /** 请用户同意一个操作。用户按 Ctrl+C 或 Esc 时返回 undefined。 */
-export async function askApproval(request: ApprovalRequest, m: Messages): Promise<ApprovalAnswer | undefined> {
+export async function askApproval(request: Omit<ApprovalRequest, 'approvalId'>, m: Messages): Promise<ApprovalAnswer | undefined> {
   const lines = [request.command, '', `${m.approvalReason}：${request.reasons.join('；')}`, ...(request.network ? [m.approvalNetwork] : [])];
   p.note(stripControls(lines.join('\n')), m.approvalTitle(m.roles[request.role]));
   const decision = await p.select({

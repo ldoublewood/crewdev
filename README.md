@@ -96,7 +96,7 @@ node /path/to/crewdev/out/dist/cli/main.js clean --cache
 corepack pnpm typecheck && corepack pnpm test
 ```
 
-云端版（开发中，还不能使用）的后台在 `src/server/`，设计和进度见 [`docs/cloud-decisions.md`](docs/cloud-decisions.md)。相关测试需要 Docker：`corepack pnpm test:sandbox`、`corepack pnpm test:server`。
+云端版（开发中，还没有部署）的后台在 `src/server/`，网页在 `web/`，设计和进度见 [`docs/cloud-decisions.md`](docs/cloud-decisions.md)。相关测试需要 Docker：`corepack pnpm test:sandbox`、`corepack pnpm test:server`。
 
 ### 代码结构
 
@@ -105,7 +105,8 @@ corepack pnpm typecheck && corepack pnpm test
 | `src/engine` | 核心引擎，只提供接口和事件流，不向终端输出 |
 | `src/cli` | 命令行界面，只使用引擎的公开入口 |
 | `src/sandbox` | 云端沙箱：Docker 和 E2B |
-| `src/server` | 云端后台：账号、密钥、任务、接口 |
+| `src/server` | 云端后台：账号、密钥、任务、接口、推送 |
+| `web` | 云端的网页控制台 |
 | `test` | 模拟模型测试，不联网、不花钱 |
 | `test-sandbox`、`test-server` | 沙箱和后台测试，需要 Docker |
 | `test-live` | 真实模型测试和对比评测 |

@@ -145,6 +145,24 @@ it('模型接口出错：停下来请用户处理，继续后完成', async () =
   expect(await t.get()).toMatchObject({ status: 'waiting', prompts: [{ kind: 'gate' }] });
 });
 
+it('达到费用上限：暂停并说明已用多少，提高上限后继续', async () => {
+  // 模拟模型每次调用输入 100、输出 20 token，按价格约 0.000054 美元
+  const t = await stack.newTask(undefined, { budget: { maxCost: 0.0001, maxTokens: null } });
+  const { run, calls } = stack.worker({ engineer: [writeFile('a.txt', 'good\n'), submitTask()] });
+  await run();
+  await t.answer({ action: 'approve' });
+  await run();
+  const task = await t.get();
+  expect(task).toMatchObject({ status: 'waiting', prompts: [{ kind: 'budget', payload: { limits: { maxCost: 0.0001 } } }] });
+  expect(task.prompts[0].payload.cost).toBeGreaterThanOrEqual(0.0001);
+  expect(await t.sandboxes()).toMatchObject([{ state: 'paused' }]);
+  const before = calls.length;
+  await t.answer({ action: 'raise', limits: { maxCost: 1, maxTokens: null } });
+  await run();
+  expect(calls.length).toBeGreaterThan(before);
+  expect(await t.get()).toMatchObject({ status: 'completed' });
+});
+
 it('密钥被删除后：停下来请用户重新填写，不会改用后台环境变量里的密钥', async () => {
   vi.stubEnv('DEEPSEEK_API_KEY', 'sk-platform-key-0123456789abcdef');
   const t = await stack.newTask();

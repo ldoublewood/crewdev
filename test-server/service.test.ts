@@ -32,6 +32,7 @@ const settings = (extra: Record<string, string> = {}): Record<string, string> =>
   PUBLIC_URL: 'http://127.0.0.1:1',
   DATA_DIR: join(dir, 'data'),
   ALLOWED_LOGINS: 'alice, bob',
+  GITHUB_APP_SLUG: 'crewdev-test',
   GITHUB_APP_ID: '12345',
   GITHUB_CLIENT_ID: 'client-id',
   GITHUB_CLIENT_SECRET: 'client-secret-value',

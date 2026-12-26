@@ -38,6 +38,12 @@ export async function startFakeGitHub() {
     const body = chunks.length > 0 ? (JSON.parse(Buffer.concat(chunks).toString()) as Record<string, any>) : {};
     const bearer = request.headers.authorization?.replace('Bearer ', '') ?? '';
 
+    // 在浏览器里打开的授权页：当作用户 alice 点了同意。
+    if (url.pathname === '/login/oauth/authorize') {
+      const callback = new URL(url.searchParams.get('redirect_uri')!);
+      response.writeHead(302, { location: callback.origin + authorize(url.href, 'alice') }).end();
+      return;
+    }
     if (url.pathname === '/login/oauth/access_token') {
       const code = codes.get(body['code']);
       codes.delete(body['code']);
@@ -126,6 +132,14 @@ export async function startFakeGitHub() {
     return iss === '12345' && exp > now && exp - iat <= 600 && createVerify('RSA-SHA256').update(`${header}.${payload}`).verify(publicKey, signature, 'base64url');
   }
 
+  /** 用户在 GitHub 页面上点了同意，返回要跳转回来的地址。 */
+  function authorize(location: string, login: string): string {
+    const query = new URL(location).searchParams;
+    const code = randomBytes(8).toString('hex');
+    codes.set(code, { login, challenge: query.get('code_challenge')! });
+    return `/auth/callback?${new URLSearchParams({ code, state: query.get('state')! })}`;
+  }
+
   await new Promise<void>(done => server.listen(0, '127.0.0.1', done));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const options: GitHubOptions = { appId: '12345', clientId: 'client-id', clientSecret: 'client-secret-value', privateKey, webUrl: base, apiUrl: base };
@@ -138,13 +152,7 @@ export async function startFakeGitHub() {
     /** 发出过的全部令牌，用来检查它们有没有泄露。 */
     issuedTokens: () => [...userTokens.keys(), ...repositoryTokens.keys()],
     grants: () => [...repositoryTokens.values()],
-    /** 用户在 GitHub 页面上点了同意，返回要跳转回来的地址。 */
-    authorize(location: string, login: string): string {
-      const query = new URL(location).searchParams;
-      const code = randomBytes(8).toString('hex');
-      codes.set(code, { login, challenge: query.get('code_challenge')! });
-      return `/auth/callback?${new URLSearchParams({ code, state: query.get('state')! })}`;
-    },
+    authorize,
     close: () => new Promise<void>(done => {
       server.closeAllConnections();
       server.close(() => done());

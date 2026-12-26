@@ -419,10 +419,46 @@ docker build -t crewdev-sandbox:dev sandbox && corepack pnpm test:sandbox
 corepack pnpm test:server
 ```
 
+## 13. 里程碑 4：完整流程（2026-12-26）
+
+### 完成的内容
+
+| 部分 | 位置 | 说明 |
+|---|---|---|
+| 实时进度 | `src/server/app.ts` 的 `/stream` | 事件带序号，断线后自动补齐；连接每 10 分钟重建一次，重新检查登录 |
+| 推送与合并请求 | `src/server/github.ts`、`worker.ts` | 用户看过报告并点击后才执行，由后台从可信仓库推送 |
+| 长时间等待 | `SandboxBackend.park` | 默认 7 天后保存改动、销毁沙箱，答复后重建环境，接着原来的对话 |
+| E2B 运行上限 | `src/sandbox/e2b.ts` | 接近 55 分钟时，在两条命令之间暂停再恢复 |
+| 网页控制台 | `web/` | React + Vite，编译到 `out/web`，由后台直接提供 |
+| 命令行 | `src/cli/cloud/` | `login`、`logout`、`run --cloud`、`watch`、`approve`、`cancel` |
+
+### 关键做法
+
+- **推送的正是用户看过的内容**：请求里带着报告对应的提交编号，后台只推送那个提交。
+- **不会重复推送**：分支已存在且内容相同就跳过；内容不同就报错，从不覆盖或强制推送；创建合并请求前先查找已有的。
+- **不通知别人**：需求和模型写的文字会进入合并请求与提交说明，其中的 `@某人`、`#12` 会插入看不见的字符，GitHub 不会当成提醒或关联。
+- **GitHub Actions**：改动了 `.github/workflows` 就整个拒绝推送，请用户下载补丁自己应用。只推送其余部分的话，推送的内容就不是验证过的内容了。CI、部署类文件的改动会在报告开头醒目标出。
+- **网页的安全**：只允许加载本站内容，不使用任何“把文字当网页代码”的写法。测试在需求、问题、代码和说明里放入脚本，确认不会执行。
+- **命令行登录**：终端显示一个代码，用户在网页上核对后同意，通过 SSH 使用时也可以。令牌文件只有用户自己能读。除本机外必须使用 https。
+- **临时故障**：沙箱服务或 GitHub 暂时不可用时，任务停下来等用户点“继续”，不再直接失败。
+- **费用上限**：后台内置核实过的模型价格，目前只有 `deepseek/deepseek-v4-flash`。其他模型不能设置费用上限，界面会说明，token 上限仍然有效。
+
+### 限制和还没有验证的事
+
+- **没有连接过真实的 GitHub**，准备步骤见本节末尾。
+- **没有用真实模型在云端跑过任务**。脚本已准备好（`test-live/cloud.test.ts`），需要先征得同意。
+- E2B 的自动续上是用 45 秒的上限测的，没有真的连续运行 1 小时。
+- 网页只在 Chromium 上测过。直接编辑需求文档只能在命令行里做，网页上用“提修改意见”代替。
+- 每个任务的时长上限、接口的访问频率限制、同时打开的连接数限制，都放在里程碑 5。
+
+### 运行测试
+
+`corepack pnpm test:server` 现在还需要 Chromium，可以用 `CHROMIUM_PATH` 指定位置。网页测试会把截图存到 `out/shots/`。
+
 ### 连接真实 GitHub 需要的准备
 
 1. 在 GitHub 的 Settings → Developer settings → GitHub Apps 新建一个 App（免费）。
-2. Callback URL 填 `http://127.0.0.1:8787/auth/callback`，关闭 Webhook。
+2. Callback URL 填 `http://127.0.0.1:8787/auth/callback`；Setup URL 填 `http://127.0.0.1:8787/auth/login`，并勾选 Redirect on update；取消勾选 Webhook 的 Active。
 3. Repository permissions：Contents 读写、Pull requests 读写、Metadata 只读。其余都不选。
-4. 生成 Client secret 和 Private key，安装到一个测试仓库。
-5. 需要的环境变量见 `src/server/config.ts`。启动：`node out/dist/server/main.js`。
+4. 生成 Client secret 和 Private key，把 App 安装到一个测试仓库。
+5. 需要的环境变量和说明见 `src/server/config.ts`。先运行 `corepack pnpm build`，再运行 `node out/dist/server/main.js`。

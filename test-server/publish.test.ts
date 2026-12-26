@@ -45,7 +45,9 @@ it('任务完成后不会自动推送；同意后推送任务分支并创建合�
   expect(pull).toMatchObject({ head: `crewdev/${t.id}`, base: 'main' });
   expect(pull!.body).toContain('建议合并');
   // 模型和用户写的文字不会通知别人，也不会关闭问题
-  expect(pull!.title + pull!.body).not.toMatch(/@(someone|team)|#(12|7)/);
+  const messages = git(t.repo, 'log', '--format=%B', `main..crewdev/${t.id}`);
+  expect(messages).toContain('修好了');
+  expect(pull!.title + pull!.body + messages).not.toMatch(/@(someone|team)|#(12|7)/);
   expect(stack.fake.grants().at(-1)).toEqual({ ids: [1], permissions: { contents: 'write', metadata: 'read', pull_requests: 'write' } });
   expect((await t.publish()).status).toBe(409);
 });

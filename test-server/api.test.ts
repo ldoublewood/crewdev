@@ -136,6 +136,12 @@ describe('任务', () => {
     expect((await alice.post('/api/tasks', { repositoryId, request: ' ', model: 'deepseek/x' })).status).toBe(400);
   });
 
+  it('不知道价格的模型不能设置费用上限，免得用户误以为有保护', async () => {
+    const task = { repositoryId: await repositoryOf(alice), request: 'x', model: 'deepseek/other' };
+    expect((await alice.post('/api/tasks', { ...task, budget: { maxCost: 1, maxTokens: null } })).body.error.code).toBe('NO_PRICE');
+    expect((await alice.post('/api/tasks', { ...task, budget: { maxCost: null, maxTokens: 1000 } })).status).toBe(201);
+  });
+
   it('事件从指定的序号之后补齐', async () => {
     const id = await newTask(alice);
     await fillTask(id);

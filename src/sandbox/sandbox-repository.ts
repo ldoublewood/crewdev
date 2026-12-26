@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { z } from 'zod';
 import { PRODUCT } from '../product.js';
 import { CrewError } from '../engine/errors.js';
+import { silence } from '../engine/silence.js';
 import { git } from '../engine/git/repository.js';
 import { commitMessage, NEVER_COMMIT, TaskRepository } from '../engine/git/task-repository.js';
 import type { TaskStore, WorktreeRecord } from '../engine/store/task-store.js';
@@ -69,7 +70,7 @@ export class SandboxRepository extends TaskRepository {
   }
 
   async commitTask(taskId: string, title: string, summary: string): Promise<string> {
-    return this.commitTree(await this.snapshot(), commitMessage(this.store.id, taskId, title, summary));
+    return this.commitTree(await this.snapshot(), commitMessage(this.store.id, taskId, silence(title), silence(summary)));
   }
 
   async setAside(): Promise<string | undefined> {

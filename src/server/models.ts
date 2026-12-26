@@ -1,5 +1,5 @@
 import type { MastraModelConfig } from '@mastra/core/llm';
-import type { Role } from '../engine/config/config.js';
+import type { CrewConfig, Role } from '../engine/config/config.js';
 import { CrewError } from '../engine/errors.js';
 
 /** 可以填写密钥的模型厂商。请求地址由程序决定，用户不能指定，避免后台被用来访问内网。 */
@@ -18,3 +18,11 @@ export function userModels(keys: ReadonlyMap<string, string>): (role: Role, mode
     return { id: model as `${string}/${string}`, apiKey };
   };
 }
+
+/**
+ * 每百万 token 的价格（美元），用来估算费用和执行费用上限。只写核实过的，不猜测。
+ * DeepSeek：官网高峰时段价格，2026-12-25 查询；非高峰减半，所以估算偏高。
+ */
+export const MODEL_PRICES: CrewConfig['pricing']['models'] = {
+  'deepseek/deepseek-v4-flash': { input: 0.3, cachedInput: 0.006, output: 1.2 },
+};

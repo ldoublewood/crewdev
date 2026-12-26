@@ -14,7 +14,7 @@ import { SESSION_DAYS, type Accounts } from './accounts.js';
 import type { Database, Query } from './database.js';
 import { GitHubError, type GitHub } from './github.js';
 import type { KeyVault } from './key-vault.js';
-import { MODEL_PROVIDERS, providerOf } from './models.js';
+import { MODEL_PRICES, MODEL_PROVIDERS, providerOf } from './models.js';
 
 export interface AppOptions {
   db: Database;
@@ -23,6 +23,8 @@ export interface AppOptions {
   vault: KeyVault;
   /** 用户访问的网址，例如 https://example.com。 */
   publicUrl: string;
+  /** 在 GitHub 上选择授权哪些仓库的页面。 */
+  installUrl: string;
   /** 网页文件所在的目录。没有时只提供接口。 */
   webDir?: string;
   log: (message: string) => void;
@@ -74,7 +76,7 @@ const answerSchemas = {
 const notFound = () => new ApiError(404, 'NOT_FOUND', '没有找到');
 
 /** 网页、命令行和以后的手机端共用的接口。 */
-export function createApp({ db, accounts, github, vault, publicUrl, webDir, log }: AppOptions): Hono<Env> {
+export function createApp({ db, accounts, github, vault, publicUrl, installUrl, webDir, log }: AppOptions): Hono<Env> {
   const origin = new URL(publicUrl).origin;
   const secure = origin.startsWith('https:');
   // __Host- 前缀让浏览器保证 cookie 只来自本站的加密连接。
@@ -123,8 +125,9 @@ export function createApp({ db, accounts, github, vault, publicUrl, webDir, log 
   });
 
   app.post('/auth/logout', async c => {
-    checkOrigin(c, origin);
-    const token = getCookie(c, sessionCookie);
+    const bearer = bearerToken(c);
+    if (!bearer) checkOrigin(c, origin);
+    const token = bearer ?? getCookie(c, sessionCookie);
     if (token) await accounts.logOut(token);
     deleteCookie(c, sessionCookie, cookieOptions);
     return c.json({ ok: true });
@@ -140,7 +143,7 @@ export function createApp({ db, accounts, github, vault, publicUrl, webDir, log 
   // —— 以下全部需要登录 ——
 
   app.use('/api/*', async (c, next) => {
-    const bearer = c.req.header('authorization')?.match(/^Bearer ([\w-]+)$/)?.[1];
+    const bearer = bearerToken(c);
     const token = bearer ?? getCookie(c, sessionCookie);
     const userId = token && (await accounts.userOf(token));
     if (!userId) throw new ApiError(401, 'NOT_LOGGED_IN', '请先登录');
@@ -155,7 +158,7 @@ export function createApp({ db, accounts, github, vault, publicUrl, webDir, log 
 
   app.get('/api/me', async c => {
     const [me] = await asUser(c, (query, userId) => query('select id, login from users where id = $1', [userId]));
-    return c.json({ ...me, providers: MODEL_PROVIDERS });
+    return c.json({ ...me, providers: MODEL_PROVIDERS, pricedModels: Object.keys(MODEL_PRICES), installUrl });
   });
 
   app.post('/api/device/approve', async c => {
@@ -205,7 +208,9 @@ export function createApp({ db, accounts, github, vault, publicUrl, webDir, log 
   app.post('/api/tasks', async c => {
     const input = newTask.parse(await json(c));
     const provider = providerOf(input.model);
+    if (input.budget?.maxCost && !(input.model in MODEL_PRICES)) throw new ApiError(400, 'NO_PRICE', `不知道 ${input.model} 的价格，无法限制费用。请不要设置费用上限，token 上限仍然有效`);
     const config = configSchema.parse({
+      pricing: { models: MODEL_PRICES },
       language: input.language,
       roles: Object.fromEntries(ROLES.map(role => [role, { model: input.model }])),
       ...(input.budget ? { budget: input.budget } : {}),
@@ -370,6 +375,11 @@ async function json(c: Context): Promise<unknown> {
   } catch {
     throw new ApiError(400, 'INVALID', '内容不是有效的 JSON');
   }
+}
+
+/** 命令行使用的令牌。浏览器不会自动带上它，所以不需要检查请求来源。 */
+function bearerToken(c: Context): string | undefined {
+  return c.req.header('authorization')?.match(/^Bearer ([\w-]+)$/)?.[1];
 }
 
 function checkOrigin(c: Context, origin: string): void {

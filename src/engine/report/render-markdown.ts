@@ -1,6 +1,7 @@
 import { stripVTControlCharacters } from 'node:util';
 import type { CrewConfig } from '../config/config.js';
 import type { CommandRecord } from '../store/task-store.js';
+import { silence } from '../silence.js';
 import { isWeakEvidence, type Report } from './build-report.js';
 import { labels } from './labels.js';
 
@@ -148,11 +149,6 @@ export function renderSummary(report: Report, title: string, language: CrewConfi
     ...report.changes.filter(c => c.commit).map(c => `- ${inline(c.purpose)}${c.explanation ? `：${inline(c.explanation)}` : ''}`),
   ].join('\n');
   return { title: silence(plain(title).replace(/\s+/g, ' ').trim()).slice(0, 200), body: silence(body).slice(0, 60_000) };
-}
-
-/** 在 @ 和 # 后面插入看不见的字符：GitHub 不会再通知别人，也不会关联或关闭其他问题。 */
-function silence(text: string): string {
-  return text.replace(/@(?=[\w-])/g, '@\u200b').replace(/#(?=\d)/g, '#\u200b').replace(/\b(GH-)(?=\d)/gi, '$1\u200b');
 }
 
 function renderCommand(c: CommandRecord, t: (typeof labels)['zh']): string[] {

@@ -1,6 +1,9 @@
 import { mkdtempSync, rmSync } from 'node:fs';
+import { createServer as createHttpServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { getRequestListener } from '@hono/node-server';
 import { MastraLanguageModelV2Mock } from '@mastra/core/test-utils/llm-mock';
 import { PostgresStore } from '@mastra/pg';
 import type { Role } from '../src/engine/config/config.js';
@@ -69,6 +72,22 @@ export async function startStack() {
           }
         },
         sandboxes: () => docker.list({ 'crew.task': id }),
+      };
+    },
+    /** 在真实端口上提供接口和网页，供浏览器和命令行使用。 */
+    async listen(webDir?: string) {
+      const http = createHttpServer();
+      await new Promise<void>(done => http.listen(0, '127.0.0.1', done));
+      const url = `http://127.0.0.1:${(http.address() as AddressInfo).port}`;
+      http.on('request', getRequestListener(createServer(db, fake, { publicUrl: url, webDir }).app.fetch));
+      return {
+        url,
+        /** 断开所有连接，模拟网络中断。 */
+        disconnect: () => http.closeAllConnections(),
+        close: () => new Promise<void>(done => {
+          http.close(() => done());
+          http.closeAllConnections();
+        }),
       };
     },
     /** 建立一个工作进程，模型按脚本回答。 */

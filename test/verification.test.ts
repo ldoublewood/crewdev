@@ -74,6 +74,8 @@ describe('结论规则', () => {
     ['全部通过', {}, 'merge', 'all-passed'],
     ['任一失败', { criteria: [passed, { status: 'failed' }, { status: 'unverified' }] }, 'reject', 'failed'],
     ['任一未验证', { criteria: [passed, { status: 'unverified' }] }, 'review', 'unverified'],
+    ['标准有争议', { criteria: [passed, { status: 'disputed' }] }, 'review', 'disputed'],
+    ['有争议也不能掩盖失败', { criteria: [{ status: 'failed' }, { status: 'disputed' }] }, 'reject', 'failed'],
     ['没有标准', { criteria: [] }, 'review', 'unverified'],
     ['没有完成', { finished: false }, 'reject', 'incomplete'],
     ['测试被削弱', { weakenedTests: 1 }, 'review', 'weakened'],

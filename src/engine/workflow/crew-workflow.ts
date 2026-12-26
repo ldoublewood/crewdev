@@ -7,11 +7,14 @@ import {
   MAX_QUESTIONS,
   questionsSchema,
   requirementsSchema,
+  reworkResultSchemaFor,
   taskResultSchema,
   verificationSchemaFor,
   type Design,
+  type Dispute,
   type Requirements,
   type TaskResult,
+  type Verification,
 } from '../documents/schemas.js';
 import type { DocumentName, EngineEventBody } from '../events.js';
 import { userResponseSchema, type GatePhase, type UserPrompt, type UserResponse } from '../prompts.js';
@@ -25,7 +28,7 @@ import type { ExecutionEnvironment } from '../execution/environment.js';
 import { describeFiles } from '../git/repository.js';
 import type { Worktree } from '../git/worktree.js';
 import { createCommandTool, createDeleteTool, createRoleWorkspace, createTesterWorkspace } from '../roles/role-tools.js';
-import { checkClaims } from '../verification/check-claims.js';
+import { checkClaims, findFailedEvidence } from '../verification/check-claims.js';
 import { isTestFile } from '../verification/test-files.js';
 
 export const WORKFLOW_ID = 'crew';
@@ -169,13 +172,14 @@ export function createCrewWorkflow(ctx: WorkflowContext) {
     return { promptId, kind: 'confirm-design', document: value, requirements: confirmed };
   });
 
+  const noChanges = '没有任何文件改动。如果确实不需要改动，请设置 noChangesNeeded 并说明原因。';
   const engineerDeliverable = (worktree: Worktree) => ({
     document: {
       tool: 'submit_task',
       description: '当前工作完成后提交说明',
       schema: taskResultSchema,
       check: async (result: TaskResult) =>
-        result.noChangesNeeded || (await worktree.isDirty()) ? undefined : '没有任何文件改动。如果确实不需要改动，请设置 noChangesNeeded 并说明原因。',
+        result.noChangesNeeded || (await worktree.isDirty()) ? undefined : noChanges,
     },
   });
   const engineerAccess = (env: ExecutionEnvironment, runner: CommandRunner) => ({
@@ -260,6 +264,8 @@ export function createCrewWorkflow(ctx: WorkflowContext) {
           await setAside(worktree, 'interrupted');
           const existing = new Set(await worktree.files());
           const diff = await worktree.diff();
+          const questioned = state.fix?.disputes ?? [];
+          let warned = false;
           // 故意不传工程师的说明、提交信息和之前几轮的结论，避免测试员受影响。
           const { value } = await run(
             'tester',
@@ -267,8 +273,21 @@ export function createCrewWorkflow(ctx: WorkflowContext) {
               requirements: confirmed,
               design: plan,
               diff: diff.length > MAX_DIFF_CHARS ? `${diff.slice(0, MAX_DIFF_CHARS)}\n……差异过长，其余部分请直接阅读文件` : diff,
+              ...(questioned.length > 0 ? { questionedCriteria: questioned } : {}),
             },
-            { document: { tool: 'submit_verification', description: '提交验证结果', schema: verificationSchemaFor(confirmed) } },
+            {
+              document: {
+                tool: 'submit_verification',
+                description: '提交验证结果',
+                schema: verificationSchemaFor(confirmed),
+                // 只提醒一次：常见原因是误引用了自己写错的检查。坚持提交的，按规则判为失败。
+                check: async (claims: Verification) => {
+                  const wrong = warned ? undefined : findFailedEvidence(claims, store.readCommands());
+                  warned = true;
+                  return wrong;
+                },
+              },
+            },
             {
               workspace: createTesterWorkspace(env, path => isTestFile(path) && !existing.has(path)),
               tools: { run_command: createCommandTool('tester', runner) },
@@ -302,10 +321,12 @@ export function createCrewWorkflow(ctx: WorkflowContext) {
           await worktree.discardChanges();
           state = update({ checked });
           const count = (status: CheckedCriterion['status']) => checked.filter(c => c.status === status).length;
-          ctx.emit({ type: 'review_finished', round, passed: count('passed'), failed: count('failed'), unverified: count('unverified') });
+          ctx.emit({ type: 'review_finished', round, passed: count('passed'), failed: count('failed'), unverified: count('unverified'), disputed: count('disputed') });
         }
 
-        const done = !state.checked!.some(c => c.status === 'failed') || round >= MAX_REWORK;
+        // 返工没有改动代码、问题却依旧，继续下去也不会有结果。
+        const stuck = round > 0 && !state.fix?.commit;
+        const done = !state.checked!.some(c => c.status === 'failed') || stuck || round >= MAX_REWORK;
         if (done) {
           save('verification', state);
           return {};
@@ -340,11 +361,19 @@ export function createCrewWorkflow(ctx: WorkflowContext) {
           })),
         })),
       },
-      engineerDeliverable(worktree),
+      {
+        document: {
+          tool: 'submit_task',
+          description: '修复完成后提交说明，或对验收标准提出异议',
+          schema: reworkResultSchemaFor(failures.map(f => f.criterionId)),
+          check: async (result: TaskResult & { disputes: Dispute[] }) =>
+            result.noChangesNeeded || result.disputes.length > 0 || (await worktree.isDirty()) ? undefined : noChanges,
+        },
+      },
       engineerAccess(env, runner),
     );
     const commit = (await worktree.isDirty()) ? await worktree.commitTask(step, title, value.summary) : undefined;
-    return { ...(commit ? { commit } : {}), summary: value.summary };
+    return { ...(commit ? { commit } : {}), summary: value.summary, disputes: value.disputes };
   };
 
   return createWorkflow({

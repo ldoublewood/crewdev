@@ -1,7 +1,7 @@
 import type { CheckedCriterion } from '../store/task-store.js';
 
 export type Verdict = 'merge' | 'review' | 'reject';
-export type VerdictReason = 'incomplete' | 'failed' | 'unverified' | 'weakened' | 'tampered' | 'unknown-commits' | 'no-changes' | 'all-passed';
+export type VerdictReason = 'incomplete' | 'failed' | 'unverified' | 'disputed' | 'weakened' | 'tampered' | 'unknown-commits' | 'no-changes' | 'all-passed';
 
 export interface ConclusionInput {
   /** 流程是否正常走完。 */
@@ -21,6 +21,7 @@ export function conclude(input: ConclusionInput): { verdict: Verdict; reason: Ve
   if (criteria.some(c => c.status === 'failed')) return { verdict: 'reject', reason: 'failed' };
   if (!input.finished) return { verdict: 'reject', reason: 'incomplete' };
   if (input.weakenedTests > 0) return { verdict: 'review', reason: 'weakened' };
+  if (criteria.some(c => c.status === 'disputed')) return { verdict: 'review', reason: 'disputed' };
   if (criteria.length === 0 || criteria.some(c => c.status !== 'passed')) return { verdict: 'review', reason: 'unverified' };
   if (input.unknownCommits > 0) return { verdict: 'review', reason: 'unknown-commits' };
   if (input.tampered) return { verdict: 'review', reason: 'tampered' };

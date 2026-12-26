@@ -50,6 +50,7 @@ async function checkOne(claim: Claim, { commands, round, language }: CheckInput,
   const cited = ids.map(id => commands.find(c => c.id === id));
   const known = cited.filter(c => c !== undefined).map(c => c.id);
   if (claim.status === 'failed') return { status: 'failed', reason: say('测试员判定为失败', 'the tester reported a failure'), evidence: known };
+  if (claim.status === 'disputed') return { status: 'disputed', reason: say('测试员认为这条标准本身有误，需要你判断', 'the tester believes the criterion itself is wrong; your decision is needed'), evidence: known };
   if (claim.status === 'unverified') return { status: 'unverified', reason: say('测试员没有验证', 'the tester did not verify it'), evidence: known };
 
   const unverified = (reason: string, evidence = known): Outcome => ({ status: 'unverified', reason, evidence });
@@ -78,4 +79,18 @@ async function checkOne(claim: Claim, { commands, round, language }: CheckInput,
     if (record.exitCode !== 0) return unverified(say(`${original.id} 当时成功，但程序在最终提交上重新执行时退出码是 ${record.exitCode}`, `${original.id} succeeded earlier, but exited with ${record.exitCode} when the program re-ran it on the final commit`), evidence);
   }
   return { status: 'passed', reason: say('程序在最终提交上重新执行，全部成功', 're-run by the program on the final commit, all succeeded'), evidence };
+}
+
+/** 找出“声称通过却引用了失败命令”的结论，返回给测试员的提醒。 */
+export function findFailedEvidence(claims: Verification, commands: CommandRecord[]): string | undefined {
+  const problems = claims.results
+    .filter(r => r.status === 'passed')
+    .flatMap(r =>
+      r.evidence.flatMap(id => {
+        const code = commands.find(c => c.id === id)?.exitCode;
+        return code === undefined || code === 0 ? [] : [`${r.criterionId} 标为 passed，但引用的 ${id} 退出码是 ${code}`];
+      }),
+    );
+  if (problems.length === 0) return undefined;
+  return `${problems.join('；')}。请核实：代码有问题就标为 failed；检查写错了就改对后重新执行，并只引用成功的命令。`;
 }

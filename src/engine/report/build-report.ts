@@ -31,7 +31,8 @@ export interface Report {
   base: string;
   head: string;
   conclusion: { verdict: Verdict; reason: VerdictReason; error?: string };
-  criteria: (CheckedCriterion & { description: string })[];
+  /** objection 是工程师对标准的异议，未经核实。 */
+  criteria: (CheckedCriterion & { description: string; objection?: string })[];
   weakenedTests: Weakening[];
   tamperedFiles: string[];
   /** 按目的归类的改动。说明来自工程师，文件列表来自 Git。 */
@@ -68,7 +69,8 @@ export async function buildReport({ store, worktree, config, error }: ReportInpu
   // 只采用针对最终代码的结论。最后一轮没核对完时，之前几轮的结论已经过时。
   const criteria = (requirements?.acceptanceCriteria ?? []).map(({ id, description }) => {
     const checked = last?.checked?.find(c => c.criterionId === id);
-    return { description, ...(checked ?? { criterionId: id, status: 'unverified' as const, reason: say('流程在验证完成之前停止', 'the flow stopped before verification finished'), evidence: [], notes: '' }) };
+    const objection = rounds.flatMap(r => r.fix?.disputes ?? []).findLast(d => d.criterionId === id)?.reason;
+    return { description, objection, ...(checked ?? { criterionId: id, status: 'unverified' as const, reason: say('流程在验证完成之前停止', 'the flow stopped before verification finished'), evidence: [], notes: '' }) };
   });
 
   const weakenedTests = await detectWeakening(worktree, base, head, rounds.flatMap(r => r.testCommit ?? []));

@@ -1,5 +1,5 @@
 // 对比“四角色团队”和“单个 agent”。会产生费用，只能手动运行：
-//   corepack pnpm build && node test-live/evaluate.mjs --spend-money [--runs 3] [--max-usd 1.5] [--only 1-slugify]
+//   corepack pnpm build && node test-live/evaluate.mjs --spend-money [--runs 3] [--max-usd 1.5] [--only 1-slugify,5-calc] [--modes team]
 // 加 --self-check 用参考答案检验判分是否准确，免费。
 // 加 --demo 使用模拟模型，免费，只用来检查脚本本身。
 import { execFileSync } from 'node:child_process';
@@ -32,7 +32,9 @@ const MODEL = demo ? 'demo/scripted' : (process.env.CREW_LIVE_MODEL ?? 'deepseek
 // DeepSeek 官网高峰时段价格（2026-12-25 查询），非高峰减半，所以算出的费用偏高。
 const PRICING = { currency: 'USD', models: { [MODEL]: { input: 0.3, cachedInput: 0.006, output: 1.2 } } };
 const EXAMPLES = join(import.meta.dirname, '..', 'examples');
-const names = readdirSync(EXAMPLES).filter(n => /^\d-/.test(n) && (!args.includes('--only') || n === option('--only')));
+const only = option('--only')?.split(',');
+const names = readdirSync(EXAMPLES).filter(n => /^\d-/.test(n) && (!only || only.includes(n)));
+const MODES = option('--modes', 'single,team').split(',');
 
 let spent = 0;
 const track = cost => {
@@ -166,7 +168,7 @@ if (selfCheck) {
 }
 
 const jobs = [];
-for (let run = 1; run <= RUNS; run++) for (const name of names) for (const mode of ['single', 'team']) jobs.push({ run, name, mode });
+for (let run = 1; run <= RUNS; run++) for (const name of names) for (const mode of MODES) jobs.push({ run, name, mode });
 const results = [];
 const out = join(import.meta.dirname, '..', 'out/live', `eval-${demo ? 'demo-' : ''}${Date.now()}.json`);
 mkdirSync(join(out, '..'), { recursive: true });
@@ -197,7 +199,7 @@ await Promise.all(Array.from({ length: PARALLEL }, worker));
 const average = (list, key) => (list.length ? list.reduce((sum, r) => sum + r[key], 0) / list.length : 0);
 console.log('\n| 任务 | 方式 | 正确 | 平均费用 | 平均耗时（秒） | 平均 token |\n|---|---|---|---|---|---|');
 for (const name of [...names, '合计']) {
-  for (const mode of ['single', 'team']) {
+  for (const mode of MODES) {
     const list = results.filter(r => !r.skipped && r.mode === mode && (name === '合计' || r.name === name));
     console.log(`| ${name} | ${mode} | ${list.filter(r => r.correct).length}/${list.length} | ${average(list, 'cost').toFixed(4)} | ${average(list, 'seconds').toFixed(0)} | ${average(list, 'tokens').toFixed(0)} |`);
   }

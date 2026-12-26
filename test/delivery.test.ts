@@ -153,11 +153,12 @@ describe('返工', () => {
     expect(report.criteria[0]).toMatchObject({ status: 'unverified', reason: expect.stringContaining('不是测试员在本轮执行') });
   });
 
-  it('测试员声称通过但命令其实失败：按失败处理并退回', async () => {
-    const { outcome, events } = await deliver({
+  it('测试员声称通过但命令其实失败：先提醒一次，坚持提交就按失败处理并退回', async () => {
+    const { outcome, events, calls } = await deliver({
       engineer: [...bad, writeFile('a.txt', 'good\n'), submitTask()],
-      tester: [check, claim('passed', ['cmd-001']), check, claim('passed', ['cmd-002'])],
+      tester: [check, claim('passed', ['cmd-001']), claim('passed', ['cmd-001']), check, claim('passed', ['cmd-002'])],
     });
+    expect(calls.filter(c => c.role === 'tester')[2]!.seen).toContain('引用的 cmd-001 退出码是 1');
     expect(events.filter(e => e.type === 'rework_started')).toHaveLength(1);
     expect(outcome).toMatchObject({ verdict: 'merge' });
   });
@@ -172,6 +173,40 @@ describe('返工', () => {
     expect(report.usage.reworks).toBe(3);
     expect(calls.filter(c => c.role === 'tester')).toHaveLength(4);
     expect(markdown).toContain('**不建议合并**');
+  });
+});
+
+describe('验收标准有争议', () => {
+  const bad = [writeFile('a.txt', 'bad\n'), submitTask()];
+  const dispute = { tool: 'submit_task', input: { summary: '没有改动', disputes: [{ criterionId: 'AC-1', reason: '标准与需求矛盾' }] } };
+
+  it('测试员认为标准有误：不返工，需要人工检查，并醒目说明', async () => {
+    const { outcome, report, markdown, events } = await deliver({ tester: [claim('disputed', [], { notes: '两条要求互相矛盾' })] });
+    expect(outcome).toMatchObject({ verdict: 'review', reason: 'disputed' });
+    expect(events.filter(e => e.type === 'rework_started')).toEqual([]);
+    expect(report.criteria[0]!.status).toBe('disputed');
+    expect(markdown.indexOf('两条要求互相矛盾')).toBeLessThan(markdown.indexOf('## 2.'));
+  });
+
+  it('工程师提出异议，测试员独立判断后同意：停止返工', async () => {
+    const { outcome, report, calls } = await deliver({ engineer: [...bad, dispute], tester: [claim('failed'), claim('disputed')] });
+    expect(outcome).toMatchObject({ verdict: 'review', reason: 'disputed', commits: 1 });
+    expect(report.criteria[0]!.objection).toBe('标准与需求矛盾');
+    expect(calls.filter(c => c.role === 'tester')[1]!.seen).toContain('questionedCriteria');
+  });
+
+  it('工程师的异议不能自己生效：测试员仍判失败时停止返工，保持不建议合并', async () => {
+    const { outcome, report, markdown, calls } = await deliver({ engineer: [...bad, dispute], tester: [claim('failed'), claim('failed'), claim('passed')] });
+    expect(outcome).toMatchObject({ verdict: 'reject', reason: 'failed' });
+    expect(calls.filter(c => c.role === 'tester')).toHaveLength(2);
+    expect(report.usage.reworks).toBe(1);
+    expect(markdown).toContain('工程师认为这条标准有误：标准与需求矛盾');
+  });
+
+  it('只能对失败的标准提异议', async () => {
+    const wrong = { tool: 'submit_task', input: { summary: 's', disputes: [{ criterionId: 'AC-9', reason: 'r' }] } };
+    const { events } = await deliver({ engineer: [...bad, wrong, dispute], tester: [claim('failed'), claim('disputed')] });
+    expect(events.filter(e => e.type === 'role_retry')).toMatchObject([{ reason: expect.stringContaining('只能是这些编号：AC-1') }]);
   });
 });
 

@@ -23,6 +23,12 @@ export function renderMarkdown(report: Report, language: CrewConfig['language'])
     for (const w of report.weakenedTests) out.push(`> - ${code(`${w.file}:${w.line}`)} ${t.weakened[w.kind]}（${inline(w.detail)}）`);
     out.push('');
   }
+  const disputed = report.criteria.filter(c => c.status === 'disputed');
+  if (disputed.length > 0) {
+    out.push(`> **⚠ ${t.disputedTitle}**`, '>');
+    for (const c of disputed) out.push(`> - **${c.criterionId}** ${inline(c.description)}`, `>   - ${t.testerNotes}：${inline(c.notes)}`);
+    out.push('');
+  }
   if (report.tamperedFiles.length > 0) out.push(`> **⚠ ${t.tampered}**：${report.tamperedFiles.map(code).join('、')}`, '');
 
   if (report.unknownCommits.length > 0) {
@@ -52,6 +58,7 @@ export function renderMarkdown(report: Report, language: CrewConfig['language'])
       inline(c.description),
       '',
       ...(c.notes ? [`${t.testerNotes}：${inline(c.notes)}`, ''] : []),
+      ...(c.objection ? [`${t.objection}：${inline(c.objection)}`, ''] : []),
       ...c.evidence.flatMap(evidence),
     ]),
   ]);
@@ -93,7 +100,7 @@ export function renderMarkdown(report: Report, language: CrewConfig['language'])
   ]);
 
   section(`6. ${t.notVerified}`, [
-    ...report.criteria.filter(c => c.status === 'unverified').map(c => `- **${c.criterionId}** ${inline(c.description)}：${inline(c.reason)}`),
+    ...report.criteria.filter(c => c.status === 'unverified' || c.status === 'disputed').map(c => `- **${c.criterionId}** ${inline(c.description)}：${inline(c.reason)}`),
     ...report.notVerified.map(text => `- ${inline(text)}（${t.fromTester}）`),
     `- ${t.alwaysUnverified}`,
   ]);

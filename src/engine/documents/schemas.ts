@@ -14,7 +14,7 @@ export const requirementsSchema = z.object({
     .array(
       z.object({
         id: z.string().regex(/^AC-\d+$/, '编号格式应为 AC-1、AC-2……'),
-        description: text.describe('可以用命令验证的验收标准'),
+        description: text.describe('一条可以验证的行为，不写命令、代码或自己推算的结果'),
       }),
     )
     .min(1)
@@ -61,11 +61,22 @@ export const taskResultSchema = z.object({
 });
 export type TaskResult = z.infer<typeof taskResultSchema>;
 
+/** 返工时还可以对验收标准本身提出异议，由测试员在下一轮独立判断。 */
+export function reworkResultSchemaFor(failedIds: string[]) {
+  return taskResultSchema.extend({
+    disputes: z
+      .array(z.object({ criterionId: z.string().refine(id => failedIds.includes(id), `只能是这些编号：${failedIds.join(', ')}`), reason: text }))
+      .default([])
+      .describe('认为验收标准本身有误时填写，说明它与哪条需求或标准矛盾'),
+  });
+}
+export type Dispute = { criterionId: string; reason: string };
+
 const verificationShape = z.object({
   results: z.array(
     z.object({
       criterionId: z.string(),
-      status: z.enum(['passed', 'failed', 'unverified']),
+      status: z.enum(['passed', 'failed', 'unverified', 'disputed']).describe('disputed 表示标准本身自相矛盾或与需求冲突，无法据此判断代码'),
       evidence: z.array(z.string()).describe('执行日志编号；没有执行过命令就留空'),
       notes: z.string(),
     }),

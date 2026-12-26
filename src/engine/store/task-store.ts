@@ -4,7 +4,7 @@ import { basename, join } from 'node:path';
 import { z } from 'zod';
 import type { BudgetLimits } from '../budget/budget-guard.js';
 import type { Role } from '../config/config.js';
-import type { Design, Requirements, Verification } from '../documents/schemas.js';
+import type { Design, Dispute, Requirements, Verification } from '../documents/schemas.js';
 import { CrewError } from '../errors.js';
 import type { DocumentName, EngineEvent } from '../events.js';
 import type { GatePhase, UserPrompt } from '../prompts.js';
@@ -51,7 +51,8 @@ export interface CompletedTask {
 
 export interface CheckedCriterion {
   criterionId: string;
-  status: 'passed' | 'failed' | 'unverified';
+  /** disputed：测试员认为标准本身有误，需要用户判断。 */
+  status: 'passed' | 'failed' | 'unverified' | 'disputed';
   /** 程序给出这个状态的理由。 */
   reason: string;
   /** 支持这个状态的执行日志编号。 */
@@ -64,7 +65,7 @@ export interface CheckedCriterion {
 export interface VerificationRound {
   round: number;
   /** 返工的提交和说明。第 0 轮没有。 */
-  fix?: { commit?: string; summary: string };
+  fix?: { commit?: string; summary: string; disputes?: Dispute[] };
   /** 测试员提交的原始结论。 */
   claims?: Verification;
   /** 测试员新增测试的提交。 */
